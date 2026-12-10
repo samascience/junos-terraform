@@ -163,7 +163,38 @@ func CreateDiffPatchWithSchema(diffMap map[string]Change, planMap map[string]str
 		p.parent.Children = append(p.parent.Children, leaf)
 	}
 
+	if idx != nil && idx.bindingSchema != nil {
+		orderFamilyPatch(root, idx, 0)
+	}
 	return marshalNodeTree(root)
+}
+
+// Keep operations on repeated instances of the same XML element in diff
+// order, while honoring the selected release's sibling and compound-key order.
+func orderFamilyPatch(parent *Node, s *Schema, id SchemaNodeID) {
+	if len(parent.Children) == 0 {
+		return
+	}
+	rank := make(map[string]int, s.NumChildren(id))
+	childIDs := make(map[string]SchemaNodeID, s.NumChildren(id))
+	keys := strings.Fields(s.Key(id))
+	for i := range s.NumChildren(id) {
+		child := s.Child(id, i)
+		name := s.Name(child)
+		childIDs[name] = child
+		rank[name] = i + len(keys)
+	}
+	for i, k := range keys {
+		rank[k] = i
+	}
+	sort.SliceStable(parent.Children, func(i, j int) bool {
+		return rank[parent.Children[i].Tag] < rank[parent.Children[j].Tag]
+	})
+	for _, child := range parent.Children {
+		if next, ok := childIDs[child.Tag]; ok {
+			orderFamilyPatch(child, s, next)
+		}
+	}
 }
 
 func applyKeyedListEntryOperation(parent *Node, parentSegments []string, leafSegment string, change Change) bool {

@@ -19,8 +19,10 @@ import (
 // their number. YANG choice and case nodes are flattened into their parent,
 // and siblings with the same name are merged, as in the configuration XML.
 type Schema struct {
-	nodes []schemaRecord
-	names []string // names[0] is ""
+	nodes         []schemaRecord
+	names         []string       // names[0] is ""
+	bindingSchema *Schema        // non-nil on family release projections only
+	bindingNodes  []SchemaNodeID // projected XML node -> public attribute node
 
 	nameIndexOnce sync.Once
 	nameIndex     map[string]uint32
