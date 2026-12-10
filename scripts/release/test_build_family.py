@@ -143,9 +143,13 @@ def test_combined_matrix_cannot_hide_a_missing_source(tmp_path):
                            else {"status": "not-modeled", "reason": "fixture"})} for row in inventory],
         }))
     matrix = io.StringIO()
-    write_matrix(paths, matrix)
+    write_matrix(paths, matrix, latest_mock_verified=True)
     matrix.seek(0)
-    assert any(r["input"] == "unattributed" and r["gap_reason"] == "fixture" for r in csv.DictReader(matrix))
+    rows = list(csv.DictReader(matrix))
+    assert any(r["input"] == "unattributed" and r["gap_reason"] == "fixture" for r in rows)
+    verified = [r for r in rows if r["mock"].endswith("passed")]
+    assert len(verified) == len(build.FAMILIES)
+    assert all(r["base"] == "25.2R1" and r["runtime_selection"] == "exact" for r in verified)
     data = json.loads(paths[0].read_text())
     del data["models"][0]
     paths[0].write_text(json.dumps(data))

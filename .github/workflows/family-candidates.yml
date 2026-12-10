@@ -51,7 +51,7 @@ jobs:
           INITIAL: ${{ inputs.initialize_unpublished }}
         run: |
           set -euo pipefail
-          python -m pip install . pyang==2.7.1
+          python -m pip install . pyang==2.7.1 asyncssh
           commit=$(PYTHONPATH=scripts/release python -c 'from family_inputs import YANG_COMMIT; print(YANG_COMMIT)')
           git init -q yang
           git -C yang remote add origin https://github.com/Juniper/yang.git
@@ -60,8 +60,8 @@ jobs:
           if [[ "$INITIAL" == true ]]; then args+=(--initialize-registry); fi
           python scripts/release/build_family.py "$FAMILY" --yang-clone yang \
             --version "$VERSION" --output candidate "${args[@]}"
-      - name: Verify checksums and install through a clean offline mirror
-        run: bash scripts/release/check_install.sh candidate/dist install-check
+      - name: Verify checksums, offline install and Terraform lifecycle on a loopback mock
+        run: JTAF_CANDIDATE_DIST=candidate/dist python -m pytest -q tests/test_family_provider_e2e.py -k staged_candidate
       - name: Compare provider schema and plan cost against the latest single-release model
         run: |
           set -euo pipefail
@@ -98,7 +98,7 @@ jobs:
         with:
           pattern: family-coverage-*
           path: manifests
-      - run: python3 scripts/release/coverage_matrix.py manifests/*/coverage.json > support-matrix.csv
+      - run: python3 scripts/release/coverage_matrix.py --latest-mock-verified manifests/*/coverage.json > support-matrix.csv
       - uses: actions/upload-artifact@v7
         with:
           name: family-support-matrix

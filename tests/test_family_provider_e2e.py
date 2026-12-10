@@ -14,9 +14,6 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    os.environ.get("JTAF_FAMILY_E2E") != "1", reason="requires Terraform, Go, and the NETCONF mock"
-)
 
 
 def run(cmd, cwd, env, code=0):
@@ -46,10 +43,9 @@ def upgrade_candidate(tmp_path, inputs, candidate, env):
 
 
 @contextlib.contextmanager
-def listeners(ports, directory):
+def listeners(ports, directory, specs):
     log = directory / "mock.log"
     dump = directory / "state.json"
-    specs = ("old:es:25.2R1-S2.4", "new:es:25.4R2", "wrong:mx:25.4R1", "early:es:24.4R1")
     args = [sys.executable, str(ROOT / "netconf_mock/netconf_mock_server.py"), "--state-dump", str(dump)]
     for spec, port in zip(specs, ports):
         name, family, release = spec.split(":")
@@ -77,6 +73,7 @@ def listeners(ports, directory):
                 p.wait()
 
 
+@pytest.mark.skipif(os.environ.get("JTAF_FAMILY_E2E") != "1", reason="requires Terraform, Go, and the NETCONF mock")
 def test_family_provider_lifecycle(tmp_path):
     fixture = ROOT / "terraform_provider/patch/testdata/releases"
     inputs = tmp_path / "inputs.json"
@@ -122,7 +119,7 @@ def test_family_provider_lifecycle(tmp_path):
     save()
     terraform("init", "-no-color", "-input=false")
     terraform("validate", "-no-color")  # no device is listening yet
-    with listeners(ports, tmp_path):
+    with listeners(ports, tmp_path, ("old:es:25.2R1-S2.4", "new:es:25.4R2", "wrong:mx:25.4R1", "early:es:24.4R1")):
         for port, expected in ((ports[2], "mx"), (ports[3], "24.4R1")):
             providers[0]["port"] = port
             save()
@@ -174,3 +171,35 @@ def test_family_provider_lifecycle(tmp_path):
         running = state[alias]["running_config"]
         if running:
             assert ET.fromstring(running).find(".//vlan") is None
+
+
+@pytest.mark.skipif(not os.environ.get("JTAF_CANDIDATE_DIST"), reason="requires a staged full-family candidate")
+def test_staged_candidate_lifecycle(tmp_path):
+    dist = Path(os.environ["JTAF_CANDIDATE_DIST"]).resolve()
+    coverage = json.loads((dist / "coverage.json").read_text())
+    family = coverage["family"]
+    release = coverage["compile_metrics"]["single_release"]["release"]
+    provider = f"junos-{family}"
+    tf = tmp_path / "install"
+    env = {**os.environ, "CHECKPOINT_DISABLE": "1", "TF_IN_AUTOMATION": "1"}
+    env.pop("TF_PLUGIN_CACHE_DIR", None)
+    env["TF_DATA_DIR"] = str(tf / ".terraform")
+    env["TF_CLI_CONFIG_FILE"] = str(tf / "terraform.rc")
+    run(["bash", ROOT / "scripts/release/check_install.sh", dist, tf], ROOT, env)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    (tf / "resource.tf.json").write_text(json.dumps({
+        "provider": {provider: {"host": "127.0.0.1", "port": port, "username": "ci-user", "password": "ci-password"}},
+        "resource": {f"terraform-provider-{provider}": {"probe": {
+            "provider": provider, "resource_name": "probe", "system": [{"host_name": "family-probe"}],
+        }}},
+    }))
+    with listeners([port], tmp_path, [f"probe:{family}:{release}"]):
+        run(["terraform", "plan", "-input=false", "-no-color", "-out=create.plan", "-detailed-exitcode"], tf, env, code=2)
+        run(["terraform", "apply", "-input=false", "-no-color", "create.plan"], tf, env)
+        run(["terraform", "plan", "-input=false", "-no-color", "-detailed-exitcode"], tf, env)
+        run(["terraform", "destroy", "-input=false", "-no-color", "-auto-approve"], tf, env)
+    state = json.loads((tmp_path / "state.json").read_text())["probe"]
+    assert any("<host-name" in rpc and ">family-probe</host-name>" in rpc for rpc in state["rpc_log"])
+    assert not state["running_config"] or ET.fromstring(state["running_config"]).find(".//host-name") is None

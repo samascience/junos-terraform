@@ -21,7 +21,7 @@ def selection(row, models):
     return "too-old", ""
 
 
-def write_matrix(paths, stream):
+def write_matrix(paths, stream, latest_mock_verified=False):
     families = {}
     for path in paths:
         coverage = json.loads(path.read_text())
@@ -49,12 +49,18 @@ def write_matrix(paths, stream):
         for row in rows:
             if row["status"] != "compiled" and not (row["status"] == "not-modeled" and row.get("reason")):
                 raise ValueError(f"{family} {row['source']}: missing qualification or gap reason")
+            mock = coverage["mock_qualification"]
+            if latest_mock_verified and row["status"] == "compiled" and row["base"] == models[0][1]:
+                mock = "staged install, create, refresh, no-op replan and destroy passed"
             writer.writerow([family, row["source"], row["base"], row["input"], row["status"],
-                             row.get("reason", ""), *selection(row, models), coverage["mock_qualification"],
+                             row.get("reason", ""), *selection(row, models), mock,
                              coverage["hardware_qualification"]])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--latest-mock-verified", action="store_true",
+                        help="record the latest-base lifecycle for all six candidates only after those checks pass")
     parser.add_argument("manifests", nargs="+", type=Path)
-    write_matrix(parser.parse_args().manifests, sys.stdout)
+    args = parser.parse_args()
+    write_matrix(args.manifests, sys.stdout, args.latest_mock_verified)

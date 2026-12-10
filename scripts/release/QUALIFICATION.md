@@ -32,3 +32,8 @@ and destroy against the device; verify a rejected form performs no write.
 Use redacted evidence and do not infer missing release or hardware coverage
 from a successful install or mock. Ordering metadata before 18.1R1 in
 particular needs independent verification (Juniper/yang#39).
+
+The full-family CI job checks each staged binary with a separate loopback mock
+reporting its newest modeled base. It installs the checked package, plans and
+applies `system/host-name`, requires an empty second plan, destroys it and
+checks the mock's XML. A successful job qualifies only that mock scenario.
