@@ -503,16 +503,16 @@ def load_and_merge_xmls(xml_file_list: list[str]) -> ElementTree.Element:
 
 
 # Using trimmed json, build mapping of path and path type
-def build_type_map(node, parent_path=""):
+def build_type_map(node, parent_path="", *, xml_names=False):
     type_map = {}
 
     if node.get("type") in {"choice", "case"}:
         for child in node.get("children", []):
-            type_map.update(build_type_map(child, parent_path))
+            type_map.update(build_type_map(child, parent_path, xml_names=xml_names))
         return type_map
 
     # Normalize node name
-    node_name = normalize_tag(node["name"])
+    node_name = node["name"] if xml_names else normalize_tag(node["name"])
     path = f"{parent_path}/{node_name}" if parent_path else node_name
 
     # Strip leading 'root/configuration' to match XML traversal
@@ -526,12 +526,15 @@ def build_type_map(node, parent_path=""):
         node_info["leaf-type"] = node["leaf-type"]
     if "types" in node:
         node_info["types"] = node["types"]
+    for key in ("terraform-name", "terraform-kind"):
+        if key in node:
+            node_info[key] = node[key]
 
     type_map[path] = node_info
 
     # Recurse into children
     for child in node.get("children", []):
-        type_map.update(build_type_map(child, path))
+        type_map.update(build_type_map(child, path, xml_names=xml_names))
 
     return type_map
 

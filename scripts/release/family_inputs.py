@@ -10,6 +10,14 @@ import sys
 YANG_COMMIT = "7a619c35c7d59d87fc224d96bd215aaa4e02ed25"
 FAMILIES = ("mx", "es", "ex", "nfx", "qfx", "evo")
 RELEASE = re.compile(r"(\d+\.\d+R\d+)(?:\.\d+)?(-EVO)?")
+BASE = re.compile(r"(\d+)\.(\d+)R(\d+)")
+
+
+def release_number(base):
+    match = BASE.fullmatch(base)
+    if not match:
+        raise ValueError(f"invalid modeled base: {base}")
+    return tuple(map(int, match.groups()))
 
 
 def source_roots(files):

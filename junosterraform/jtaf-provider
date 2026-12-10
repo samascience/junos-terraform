@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-import xml.etree.ElementTree as ElementTree
-from copy import copy
 import re
 import argparse
 import sys
 import os
 import shutil
 import subprocess
-import os
-from importlib.resources import files, as_file
+from junosterraform.provider_sources import (
+    ensure_go_module_name,
+    rewrite_import_prefixes,
+    write_provider_sources,
+    write_schema_embed,
+)
 from junosterraform.jtaf_common import (
     filter_json_using_xml,
     flatten_choice_idents,
@@ -17,67 +19,6 @@ from junosterraform.jtaf_common import (
     schema_fingerprint,
     write_schema_json_gz,
 )
-
- 
-def rewrite_import_prefixes(go_dir: str, old_prefix: str, new_prefix: str):
-    """Replace module import prefixes across copied Go files in place."""
-    for root, _, files in os.walk(go_dir):
-        for filename in files:
-            if not filename.endswith(".go"):
-                continue
-            full_path = os.path.join(root, filename)
-            with open(full_path, "r", encoding="utf-8") as f:
-                content = f.read()
-            updated = content.replace(f'"{old_prefix}/', f'"{new_prefix}/')
-            if updated != content:
-                with open(full_path, "w", encoding="utf-8") as f:
-                    f.write(updated)
-
-
-def ensure_go_module_name(go_mod_path: str, module_name: str):
-    """Ensure go.mod has the expected module directive."""
-    with open(go_mod_path, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-
-    updated = False
-    for i, line in enumerate(lines):
-        if line.startswith("module "):
-            expected = f"module {module_name}\n"
-            if line != expected:
-                lines[i] = expected
-                updated = True
-            break
-
-    if updated:
-        with open(go_mod_path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
-
-
-def _write_generic_main_go(new_dir, module_name, device_type):
-    """Write main.go, which serves the generic provider for the embedded schema."""
-    content = f"""package main
-
-import (
-\t"flag"
-\t"log"
-
-\t"{module_name}/generic"
-)
-
-// embeddedSchema is set by embed_schema.go.
-var embeddedSchema []byte
-
-func main() {{
-\tdebug := flag.Bool("debug", false, "set to true to run the provider with support for debuggers like delve")
-\tflag.Parse()
-\tif err := generic.Serve("registry.terraform.io/juniper/junos-{device_type}", "junos-{device_type}", embeddedSchema, *debug); err != nil {{
-\t\tlog.Fatal(err)
-\t}}
-}}
-"""
-    with open(os.path.join(new_dir, "main.go"), "w") as f:
-        f.write(content)
-
 
 def drop_version(resources):
     """Remove the top-level version leaf: it is the Junos release the
@@ -218,37 +159,11 @@ def _compile_schema(new_dir, json_name, compiled_name):
 
 def _generate_generic_provider(resources, device_type, fingerprint):
     """Copy generic provider source, and emit the schema and its compiled form."""
-    with as_file(files('terraform_provider').joinpath('__init__.py')) as init_py:
-        go_dir = os.path.dirname(init_py)
-
     new_dir = f"terraform-provider-junos-{device_type}"
     if os.path.exists(new_dir):
         shutil.rmtree(new_dir)
-
-    def _ignore(directory, contents):
-        ignored = set()
-        if directory == go_dir:
-            for item in contents:
-                if item in ('tools', '__pycache__', 'coverage.html', 'coverage.out'):
-                    ignored.add(item)
-        # Skip test files in the output
-        for item in contents:
-            if item.endswith('_test.go') or item == 'testdata':
-                ignored.add(item)
-        return ignored
-
-    shutil.copytree(go_dir, new_dir, ignore=_ignore)
-
-    # Remove leftover build artifacts, and the main package of the generated
-    # (Jinja2) provider: the generic provider's main package is main.go and
-    # embed_schema.go, written below.
-    for name in ('terraform_provider', '__init__.py'):
-        p = os.path.join(new_dir, name)
-        if os.path.exists(p):
-            os.remove(p)
-    for name in os.listdir(new_dir):
-        if name.endswith('.go'):
-            os.remove(os.path.join(new_dir, name))
+    write_provider_sources(new_dir, device_type)
+    write_schema_embed(new_dir, device_type, fingerprint)
 
     # Write trimmed_schema.json.gz, compact and compressed (a full model is
     # hundreds of MB as indented JSON); it is compiled into schema.bin.gz below.
@@ -259,28 +174,6 @@ def _generate_generic_provider(resources, device_type, fingerprint):
         resources["fingerprint"] = fingerprint
     write_schema_json_gz(resources, schema_path)
     print(f"Schema written to {os.path.relpath(schema_path)}")
-
-    expected_module = f"terraform-provider-junos-{device_type}"
-
-    # Generate embed_schema.go, which embeds the compiled schema via go:embed
-    embed_go = os.path.join(new_dir, "embed_schema.go")
-    with open(embed_go, "w") as f:
-        f.write('package main\n\nimport (\n\t_ "embed"\n\n')
-        f.write(f'\t"{expected_module}/generic"\n)\n\n')
-        f.write('//go:embed schema.bin.gz\n')
-        f.write('var compiledSchemaBytes []byte\n\n')
-        f.write('func init() {\n\tembeddedSchema = compiledSchemaBytes\n')
-        f.write(f'\tgeneric.SchemaFingerprint = "{fingerprint}"\n}}\n')
-    print(f"Created {os.path.relpath(embed_go)}")
-
-    # go.mod and go.sum are the provider module's own, copied above; only the
-    # module name changes.
-    _write_generic_main_go(new_dir, expected_module, device_type)
-    print("Created main.go with type junos-" + device_type)
-
-    ensure_go_module_name(os.path.join(new_dir, "go.mod"), expected_module)
-    print(f"Updated go.mod with type junos-{device_type}")
-    rewrite_import_prefixes(new_dir, "terraform_provider", expected_module)
 
     _compile_schema(new_dir, "trimmed_schema.json.gz", "schema.bin.gz")
     print(f"Compiled schema written to {os.path.join(new_dir, 'schema.bin.gz')}")
@@ -360,8 +253,15 @@ def main():
              'with the schema scope to tell a provider and its Terraform files '
              'were generated together.',
     )
+    parser.add_argument(
+        '--schema-only', metavar='OUT.json.gz',
+        help='Prepare native --generic --groups input for a family compiler, '
+             'which allocates and validates Terraform names across releases.',
+    )
     args = parser.parse_args()
 
+    if args.schema_only and (not args.generic or not args.groups or args.yang_compliant):
+        parser.error("--schema-only requires --generic --groups and native choice XML")
     if args.groups:
         # Excluding a path inside groups is how a full model is trimmed down;
         # only excluding the subtree itself contradicts --groups.
@@ -401,17 +301,28 @@ def main():
     # Step 2: Generate the provider. Its source is the same either way; only the
     # schema it embeds differs, trimmed to the XML given with -x or the whole
     # model without it.
-    try:
-        validate_attribute_names(resources)
-    except ValueError as e:
-        sys.exit(f"jtaf-provider: {e}")
+    if args.schema_only:
+        # A family registry can assign distinct names to XML siblings that
+        # would collide after single-release sanitization (e.g. a-b and a_b).
+        if not any(n.get("name") == "configuration" and n.get("children")
+                   for n in resources["root"].get("children", [])):
+            parser.error("no configuration model to compile")
+    else:
+        try:
+            validate_attribute_names(resources)
+        except ValueError as e:
+            sys.exit(f"jtaf-provider: {e}")
     scope = "trimmed" if args.xml_config else "full"
     if args.groups:
         scope += "-groups"
     if args.yang_compliant and not args.xml_config:
         scope += "-yang-compliant"
-    _generate_generic_provider(resources, args.type,
-                               schema_fingerprint(scope, args.yang_release))
+    fingerprint = schema_fingerprint(scope, args.yang_release)
+    if args.schema_only:
+        resources["fingerprint"] = fingerprint
+        write_schema_json_gz(resources, args.schema_only)
+    else:
+        _generate_generic_provider(resources, args.type, fingerprint)
 
 # run main()
 if __name__ == "__main__":

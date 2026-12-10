@@ -1,0 +1,107 @@
+name: Six family provider candidates
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_all:
+        description: Build all pinned models (large CPU, disk and memory requirement)
+        type: boolean
+        required: true
+        default: false
+      initialize_unpublished:
+        description: Allow first build for families with checked-in unpublished seed registries
+        type: boolean
+        default: false
+      version:
+        description: Candidate Terraform package version (x.y.z)
+        type: string
+        default: '0.1.0'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: inputs.build_all
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [mx, es, ex, nfx, qfx, evo]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: terraform_provider/go.mod
+          cache-dependency-path: terraform_provider/go.sum
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - name: Fetch pinned public YANG and build one family
+        env:
+          FAMILY: ${{ matrix.family }}
+          VERSION: ${{ inputs.version }}
+          INITIAL: ${{ inputs.initialize_unpublished }}
+        run: |
+          set -euo pipefail
+          python -m pip install . pyang==2.7.1
+          commit=$(PYTHONPATH=scripts/release python -c 'from family_inputs import YANG_COMMIT; print(YANG_COMMIT)')
+          git init -q yang
+          git -C yang remote add origin https://github.com/Juniper/yang.git
+          git -C yang fetch --filter=blob:none --depth=1 origin "$commit"
+          args=()
+          if [[ "$INITIAL" == true ]]; then args+=(--initialize-registry); fi
+          python scripts/release/build_family.py "$FAMILY" --yang-clone yang \
+            --version "$VERSION" --output candidate "${args[@]}"
+      - name: Verify checksums and install through a clean offline mirror
+        run: bash scripts/release/check_install.sh candidate/dist install-check
+      - name: Compare provider schema and plan cost against the latest single-release model
+        run: |
+          set -euo pipefail
+          (cd terraform_provider && go test -c ./generic -o "$RUNNER_TEMP/measure-provider")
+          for model in candidate/latest-single.bin.gz candidate/dist/catalog.bin.gz; do
+            JTAF_BENCH_SCHEMA="$PWD/$model" /usr/bin/time -f 'process peak RSS: %M KiB' \
+              "$RUNNER_TEMP/measure-provider" -test.v -test.run '^TestCandidateSchemaAndPlanCost$'
+          done 2>&1 | tee candidate/provider-cost.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: family-candidate-${{ matrix.family }}
+          path: candidate/dist/
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: family-coverage-${{ matrix.family }}
+          path: candidate/dist/coverage.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: family-provider-cost-${{ matrix.family }}
+          path: candidate/provider-cost.txt
+          if-no-files-found: error
+
+  support-matrix:
+    needs: candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: family-coverage-*
+          path: manifests
+      - run: python3 scripts/release/coverage_matrix.py manifests/*/coverage.json > support-matrix.csv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: family-support-matrix
+          path: |
+            support-matrix.csv
+            scripts/release/QUALIFICATION.md

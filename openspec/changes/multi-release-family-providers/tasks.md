@@ -8,20 +8,20 @@
 
 ## 2. Family catalog
 
-- [ ] 2.1 Implement membership and masked shape/order overrides; compare complete projections with the individual release models.
-- [ ] 2.2 Verify determinism, malformed-input handling, the 64-release boundary and backwards loading.
+- [x] 2.1 Implement membership and masked shape/order overrides; compare complete projections with the individual release models.
+- [x] 2.2 Verify determinism, malformed-input handling, the 64-release boundary and backwards loading.
 
 ## 3. Stable Terraform bindings
 
-- [ ] 3.1 Implement the append-only registry and offline union schema; verify HCL and prior state across successive builds.
-- [ ] 3.2 Use the same bindings in XML/value and XML/HCL conversion; test compatible subsets, collisions and exact XML.
+- [x] 3.1 Implement the append-only registry and offline union schema; verify HCL and prior state across successive builds.
+- [x] 3.2 Use the same bindings in XML/value and XML/HCL conversion; test compatible subsets, collisions and exact XML.
 
 ## 4. Runtime selection and validation
 
-- [ ] 4.1 Implement identity probing and scoped selection; verify exact, fallback, mismatch, ambiguous, stale and too-old identities.
-- [ ] 4.2 Enforce plan diagnostics and guarded CRUD; run a two-alias Terraform lifecycle with one binary, including no writes on refusal.
+- [x] 4.1 Implement identity probing and scoped selection; verify exact, fallback, mismatch, ambiguous, stale and too-old identities.
+- [x] 4.2 Enforce plan diagnostics and guarded CRUD; run a two-alias Terraform lifecycle with one binary, including no writes on refusal.
 
 ## 5. Distributable candidates
 
 - [ ] 5.1 Build, checksum and install six candidates with manifests and operator instructions; compare full-corpus projections and performance with single-release baselines.
-- [ ] 5.2 Deliver a lab qualification matrix that distinguishes real-device results from mock coverage.
+- [x] 5.2 Deliver a lab qualification matrix that distinguishes real-device results from mock coverage.

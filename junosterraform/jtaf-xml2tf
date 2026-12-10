@@ -55,7 +55,30 @@ def convert_to_hcl(value, indent=2):
     else:
         return hcl_string(value)
 
-def parse_element(element, explicit_empty_tags, type_lookup, parent_path=""):
+def _add_child(parsed, child, explicit_empty_tags, type_lookup, parent_path, family):
+    if not isinstance(child.tag, str):  # XML comment or processing instruction
+        return
+    tag = etree.QName(child).localname
+    value = parse_element(child, explicit_empty_tags, type_lookup, parent_path, family)
+    if value is None:
+        return
+    path = f"{parent_path}/{tag}" if parent_path else tag
+    info = type_lookup[path if family else normalize_tag(path)]
+    key = info.get("terraform-name", normalize_tag(tag))
+    if key not in parsed:
+        parsed[key] = value
+    elif family and info["type"] not in ("list", "leaf-list"):
+        raise ValueError(f"{path}: repeated {info['type']} in release XML")
+    elif isinstance(value, list) and isinstance(parsed[key], list):
+        parsed[key].extend(value)
+    elif family:
+        raise ValueError(f"{path}: repeated scalar")
+    else:
+        previous = parsed[key]
+        parsed[key] = (previous if isinstance(previous, list) else [previous]) + [value]
+
+
+def parse_element(element, explicit_empty_tags, type_lookup, parent_path="", family=False):
     """
     Recursively parse an XML element into a nested structure for HCL conversion.
     - Empty tags become `True`
@@ -65,11 +88,13 @@ def parse_element(element, explicit_empty_tags, type_lookup, parent_path=""):
     tag_name = etree.QName(element.tag).localname
     has_text = element.text is not None and element.text.strip() != ""
     has_children = len(element) > 0
-    path = f"{parent_path}/{tag_name}" if parent_path and parent_path != tag_name else tag_name
-    normalized_path = normalize_tag(path)
+    path = f"{parent_path}/{tag_name}" if parent_path else tag_name
+    normalized_path = path if family else normalize_tag(path)
 
     # Check if path is valid in schema or not
     if normalized_path not in type_lookup:
+        if family:
+            raise ValueError(f"{path}: absent from the selected family release")
         if normalized_path not in missing_xpaths:
             missing_xpaths.add(normalized_path)
             print(f"\t-- [WARN] '{normalized_path}' is not in the YANG model; leaving it out of "
@@ -78,7 +103,27 @@ def parse_element(element, explicit_empty_tags, type_lookup, parent_path=""):
         
     # Check if this element should be a leaf-list
     type_info = type_lookup.get(normalized_path, {})
-    is_leaf_list = type_info.get("type") == "leaf-list"
+    kind = type_info.get("terraform-kind", type_info.get("type"))
+    if family:
+        # A family binding can be wider than this release's XML form. The
+        # exported Terraform kind (not the spelling of an empty tag) governs
+        # the value; preserve string lexemes such as "007".
+        empty_leaf = type_info["type"] == "leaf" and (type_info.get("leaf-type") == "empty" or kind == "container")
+        if empty_leaf and (has_text or has_children):
+            raise ValueError(f"{path}: expected an empty XML leaf")
+        if kind in ("leaf", "leaf-list"):
+            if has_children:
+                raise ValueError(f"{path}: unexpected child of {kind}")
+            value = "" if empty_leaf else element.text or ""
+            return [value] if kind == "leaf-list" else value
+        if kind not in ("container", "list") or has_text:
+            raise ValueError(f"{path}: invalid XML value for {kind}")
+        parsed = {}
+        for child in element:
+            _add_child(parsed, child, explicit_empty_tags, type_lookup, path, True)
+        return [parsed]
+
+    is_leaf_list = kind == "leaf-list"
 
     # Self-closing or empty tag
     if not has_text and not has_children:
@@ -103,31 +148,11 @@ def parse_element(element, explicit_empty_tags, type_lookup, parent_path=""):
     # Default case: has children
     parsed = {}
     for child in element:
-        child_data = parse_element(child, explicit_empty_tags, type_lookup, path)
-        if child_data is None:
-            continue
-        tag = normalize_tag(child.tag)
-
-        # If tag repeats, make sure it’s a flat list
-        if tag in parsed:
-            if not isinstance(parsed[tag], list):
-                parsed[tag] = [parsed[tag]]
-
-            # Flatten if child_data is a single-item list with a dict
-            if isinstance(child_data, list) and len(child_data) == 1 and isinstance(child_data[0], dict):
-                parsed[tag].append(child_data[0])
-            else:
-                parsed[tag].append(child_data[0])
-        else:
-            # First occurrence — flatten single-item dict-lists
-            if isinstance(child_data, list) and len(child_data) == 1 and isinstance(child_data[0], dict):
-                parsed[tag] = [child_data[0]]
-            else:
-                parsed[tag] = child_data
+        _add_child(parsed, child, explicit_empty_tags, type_lookup, path, False)
 
     return [parsed]  # Always return a list of dict for elements with children
 
-def create_provider_block(device_type, include_provider_block=True):
+def create_provider_block(device_type, include_provider_block=True, namespace="hashicorp"):
     """
     Generates a single Terraform-style provider block for each hostname.
     """    
@@ -136,14 +161,14 @@ def create_provider_block(device_type, include_provider_block=True):
         provider_block = f"""terraform {{
   required_providers {{
     junos-{device_type} = {{
-      source = "hashicorp/junos-{device_type}"
+      source = "{namespace}/junos-{device_type}"
     }}
   }}
 }}
 """
         return provider_block
     return ""
-def edit_provider_block(device_type, provider_block):
+def edit_provider_block(device_type, provider_block, namespace="hashicorp"):
     """
     Edits the provider block to include the hostnames, username, and password.
     """
@@ -151,7 +176,9 @@ def edit_provider_block(device_type, provider_block):
     # Parse the existing provider block to add new device type
     
     # Check if the device type already exists
-    if f'junos-{device_type}' in block:
+    if re.search(rf'\bjunos-{re.escape(device_type)}\s*=\s*\{{', block):
+        if namespace != "hashicorp" and f'"{namespace}/junos-{device_type}"' not in block:
+            raise ValueError(f"existing provider source does not match {namespace}/junos-{device_type}")
         return block
     
     # Extract the existing required_providers content
@@ -164,7 +191,7 @@ def edit_provider_block(device_type, provider_block):
         after_block = providers_match.group(2).strip()[1:] if providers_match.group(2) else ""
         
         # Add new provider entry
-        new_provider = "}\n\t" + f'junos-{device_type} = {{\n      source = "hashicorp/junos-{device_type}"\n    }}'
+        new_provider = "}\n\t" + f'junos-{device_type} = {{\n      source = "{namespace}/junos-{device_type}"\n    }}'
         
         # Combine existing and new providers
         if existing_providers:
@@ -347,7 +374,7 @@ def generate_hcl_resources(parsed_data, device_type, hostname, extraction_points
     return resource_block
 
 
-def _parse_xml_to_dict(xml_file, type_lookup, groups=False):
+def _parse_xml_to_dict(xml_file, type_lookup, groups=False, family=False):
     """
     Parse a Junos XML config file into a normalized Python dict.
 
@@ -365,17 +392,21 @@ def _parse_xml_to_dict(xml_file, type_lookup, groups=False):
         for match in re.finditer(r"<(\w[\w\-]*)>\s*</\1>", xml_content):
             explicit_empty_tags.add(match.group(1))
 
+        xml_content = re.sub(r"\A\s*<\?xml\s[^?]*\?>", "", xml_content)
         wrapped_xml = f"<root>{xml_content}</root>"
-        root = etree.fromstring(wrapped_xml)
+        root = etree.fromstring(wrapped_xml, parser=etree.XMLParser(
+            remove_comments=True, resolve_entities=False, no_network=True))
 
         config_node = root.find(".//configuration")
+        if family and config_node is None:
+            config_node = root.find(".//{*}configuration")
         if config_node is not None:
             root = config_node
 
         group_map = {}
         apply_groups = []
 
-        if not groups:
+        if not groups and not family:
             for ag in root.findall('./apply-groups'):
                 if ag.text:
                     apply_groups.append(ag.text.strip())
@@ -387,17 +418,13 @@ def _parse_xml_to_dict(xml_file, type_lookup, groups=False):
                     group_map[group_name_elem.text.strip()] = group
                 root.remove(group)
 
-        version_node = root.find("./version")
+        version_node = root.find("./{*}version")
         if version_node is not None:
             root.remove(version_node)
 
         base_data = {}
         for elem in root:
-            tag = normalize_tag(elem.tag)
-            value = parse_element(elem, explicit_empty_tags, type_lookup)
-            if value is None:
-                continue
-            base_data[tag] = value
+            _add_child(base_data, elem, explicit_empty_tags, type_lookup, "", family)
 
         applied_group_data = {}
         for group_name in apply_groups:
@@ -408,28 +435,26 @@ def _parse_xml_to_dict(xml_file, type_lookup, groups=False):
                 continue
             group_data = {}
             for elem in group_node:
-                tag = normalize_tag(elem.tag)
-                if tag == "name":
+                if elem.tag == "name":
                     continue
-                value = parse_element(elem, explicit_empty_tags, type_lookup)
-                if value is None:
-                    continue
-                group_data[tag] = value
+                _add_child(group_data, elem, explicit_empty_tags, type_lookup, "", family)
             applied_group_data = merge_parsed_values(applied_group_data, group_data)
 
         return merge_parsed_values(applied_group_data, base_data)
 
     except Exception as e:
+        if family:
+            raise ValueError(f"error parsing XML {xml_file}: {e}") from e
         print(f"Error parsing XML {xml_file}: {e}")
         return None
 
 
-def parse_xml_to_hcl(xml_file, device_type, hostname, type_lookup, groups=False):
+def parse_xml_to_hcl(xml_file, device_type, hostname, type_lookup, groups=False, family=False):
     """
     Parses an XML file and converts it to Terraform-style HCL resources.
     Starts from <configuration> if under <rpc-reply> and removes <version> if present.
     """
-    final_data = _parse_xml_to_dict(xml_file, type_lookup, groups)
+    final_data = _parse_xml_to_dict(xml_file, type_lookup, groups, family)
     if final_data is None:
         return None
     return generate_hcl_resources(final_data, device_type, hostname)
@@ -669,12 +694,17 @@ def main():
         description='Generate Terraform .tf resources from XML using trimmed schema.',
         exit_on_error=True,
     )
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
         '-j',
         '--trimmed_json',
-        required=True,
         help='Path to trimmed_schema.json.gz generated by jtaf-provider/jtaf-yang2go '
              '(plain JSON is also accepted).',
+    )
+    source.add_argument(
+        '--family-schema', metavar='EXPORT.json.gz',
+        help='Use a release projection from compileschema export. Keep groups, '
+             'write stable family bindings, and require juniper/junos-<type>.',
     )
     parser.add_argument(
         '-x',
@@ -725,7 +755,7 @@ def main():
     )
     args = parser.parse_args()
 
-    trimmed_json_file = args.trimmed_json
+    trimmed_json_file = args.family_schema or args.trimmed_json
     xml_files = args.xml_config
     device_type = args.type
 
@@ -754,13 +784,18 @@ def main():
     fingerprint = schema.get("fingerprint", "") if isinstance(schema, dict) else ""
 
     # Using the trimmed json schema, build map of path to its type
-    type_lookup = build_type_map(config_node)
-    
-    # --- Normalize schema lookup to match normalized XML paths ---
-    normalized_type_lookup = {}
-    for key, val in type_lookup.items():
-        normalized_type_lookup[normalize_tag(key)] = val
-    type_lookup = normalized_type_lookup
+    type_lookup = build_type_map(config_node, xml_names=True)
+    family = bool(args.family_schema or schema.get("family") or
+                  any("terraform-name" in node or "terraform-kind" in node
+                      for node in type_lookup.values()))
+    if family:
+        fp = re.fullmatch(r"family-([a-z]+)-[0-9a-f]{16}", fingerprint)
+        if schema.get("family", fp[1] if fp else device_type) != device_type:
+            parser.error(f"exported family does not match --type {device_type}")
+        args.groups = True
+    else:
+        type_lookup = {normalize_tag(k): v for k, v in type_lookup.items()}
+    namespace = "juniper" if family else "hashicorp"
 
     # Traverse xml to create HCL resources
     # Create provider source block in providers.tf 
@@ -771,13 +806,13 @@ def main():
             provider_block = f.read()
         
         # Edit the provider block to include device type (idempotent)
-        provider_block = edit_provider_block(device_type, provider_block)
+        provider_block = edit_provider_block(device_type, provider_block, namespace)
 
         with open(provider_file, "w") as f:
             f.write(provider_block)
     else:
         # Create fresh provider block
-        provider_block = create_provider_block(device_type)
+        provider_block = create_provider_block(device_type, namespace=namespace)
         os.makedirs(directory, exist_ok=True)
         with open(provider_file, "w") as f:
             f.write(provider_block)
@@ -791,7 +826,7 @@ def main():
         for file in xml_files:
             hostname = file.split("/")[-1].split(".")[0]
             hostname_by_file[file] = hostname
-            parsed_dict = _parse_xml_to_dict(file, type_lookup, args.groups)
+            parsed_dict = _parse_xml_to_dict(file, type_lookup, args.groups, family)
             if parsed_dict is not None:
                 parsed_by_host[hostname] = parsed_dict
 
@@ -821,7 +856,7 @@ def main():
             if head_block:
                 with open(provider_file, "r") as f:
                     existing = f.read()
-                if hostname not in existing:
+                if f'alias    = "{hostname.replace("-", "_")}"' not in existing:
                     with open(provider_file, "a") as f:
                         f.write("\n" + head_block)
                 else:
@@ -853,14 +888,14 @@ def main():
                     existing = f.read()
 
                 # Append only if hostname NOT already in providers.tf
-                if hostname not in existing:
+                if f'alias    = "{hostname.replace("-", "_")}"' not in existing:
                     with open(provider_file, "a") as f:
                         f.write("\n" + head_block)
                 else:
                     print(f"\n  -> Skipping provider block for hostname '{hostname}' (already exists).\n")
 
             # Write per-device .tf file (all values inline)
-            hcl_output = parse_xml_to_hcl(file, device_type, hostname, type_lookup, args.groups)
+            hcl_output = parse_xml_to_hcl(file, device_type, hostname, type_lookup, args.groups, family)
             if hcl_output:
                 filename = f"{directory}/{hostname}.tf"
                 os.makedirs(os.path.dirname(filename), exist_ok=True)

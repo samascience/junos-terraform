@@ -21,6 +21,12 @@ The path is six steps:
 
 Steps 1 and 2 can be combined; see [Shortcut](#shortcut-run-steps-1-and-2-together).
 
+For an **opt-in multi-release provider** instead, see the [family candidate
+builder](scripts/release/README.md#build-a-family-candidate-opt-in). It produces
+one checksummed binary per family with an offline mirror, explicit release gaps
+and a stable binding registry. Use the [family install/export instructions](scripts/release/INSTALL.md),
+not the single-release development override below.
+
 ---
 
 ## Step 1 — Convert the YANG models to JSON

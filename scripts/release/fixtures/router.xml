@@ -1,0 +1,8 @@
+<configuration>
+  <vlans>
+    <vlan>
+      <name>007</name>
+      <no-local-switching/>
+    </vlan>
+  </vlans>
+</configuration>

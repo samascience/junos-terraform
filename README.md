@@ -56,13 +56,15 @@ Worked examples for the Terraform workflow:
 |---------|-------|
 | [Untrimmed model](examples/DEMO-GENERIC-PROVIDER.md) | `--generic`, embedding a whole Junos model |
 | [Configuration groups](examples/DEMO-GROUPS.md) | `--groups`, managing configuration that lives in Junos groups |
+| [Multi-release family candidates](scripts/release/README.md#build-a-family-candidate-opt-in) | One offline-installable binary per family, release coverage, and XML-to-HCL export |
 
 ## Reference: How Terraform Generation Works
 
 JTAF uses one schema-driven Go provider implementation. `jtaf-provider` compiles
 your YANG model into a compact table embedded in the binary; it does not generate
-thousands of Go resources for each device. A new Junos release requires rebuilding
-with the matching schema.
+thousands of Go resources for each device. A new exact model requires rebuilding
+with its matching schema. The opt-in family builder embeds multiple release
+models in one binary; ordinary provider generation still embeds a single model.
 
 Choose explicitly between a schema trimmed to XML with `-x` and a full model
 with `--generic`. The [schema-scope decision](README-terraform.md#decide-the-schema-scope)
