@@ -1,0 +1,3 @@
+family,source,reason
+mx,17.2/17.2R1,configuration.yang:25799 current uses references deprecated grouping
+nfx,18.2/18.2R3,junos-nfx-conf-unified-edge@2019-01-01.yang:840 current uses references deprecated grouping

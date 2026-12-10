@@ -13,6 +13,12 @@ Model compilation is a separate gate. In particular, [Juniper/yang#36](https://g
 
 ## Reproduce the inventory and fixtures
 
+`family-gaps.csv` records additional family-specific failures reproduced with
+pyang against the pinned source. A source may be invalid for one family and
+usable for another. These rows are excluded explicitly and appear with their
+reason in the support matrix; unrecognized compilation failures still fail
+the candidate build.
+
 With a clone containing the pinned commit (`--filter=blob:none --no-checkout` suffices), from the project root:
 
 ```sh

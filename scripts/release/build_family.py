@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -70,7 +71,22 @@ def inventory_rows(clone, family):
     if recorded != [["source", "base", *FAMILIES], *inventory(files)]:
         raise ValueError("pinned tree disagrees with family-inputs.csv; regenerate and review inventory")
     index = recorded[0].index(family)
-    return files, [(row[0], row[1], row[index]) for row in recorded[1:]]
+    rows = [(row[0], row[1], row[index]) for row in recorded[1:]]
+    available = {source for source, _, cell in rows if cell not in ("missing", "unattributed", "-")}
+    stale = {source for f, source in reviewed_gaps() if f == family} - available
+    if stale:
+        raise ValueError(f"{family}: reviewed gap has no pinned input: {sorted(stale)}")
+    return files, rows
+
+
+@lru_cache(maxsize=1)
+def reviewed_gaps():
+    with (HERE / "family-gaps.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    gaps = {(row["family"], row["source"]): row["reason"] for row in rows}
+    if len(gaps) != len(rows) or any(f not in FAMILIES or not s or not reason for (f, s), reason in gaps.items()):
+        raise ValueError("invalid or duplicate family-gaps.csv entry")
+    return gaps
 
 
 def gap_reason(source, family, cell):
@@ -81,7 +97,7 @@ def gap_reason(source, family, cell):
         return "invalid conf-system grouping status (Juniper/yang#36)"
     if family in ("es", "nfx") and source == "24.2/24.2R1.17":
         return "invalid default-policy list key (Juniper/yang#37)"
-    return None
+    return reviewed_gaps().get((family, source))
 
 
 def yang_schema(clone, files, source, cell, family, base, excludes, output, work):
