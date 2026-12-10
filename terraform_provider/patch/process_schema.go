@@ -25,6 +25,8 @@ type SchemaNode struct {
 	Path      string `json:"path"`       // often parent path
 	Key       string `json:"key"`        // list key
 	LeafType  string `json:"leaf-type"`  // leaf-only: string, union, etc.
+	BaseType  string `json:"base-type"`  // built-in type of a typedef, if present
+	Status    string `json:"status"`     // absent means current
 	OrderedBy string `json:"ordered-by"` // "user" for ordered leaf-lists/lists
 	Presence  string `json:"presence"`   // container: YANG presence statement, if any
 

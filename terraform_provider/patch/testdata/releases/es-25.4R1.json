@@ -1,0 +1,50 @@
+{
+  "source": {
+    "commit": "7a619c35c7d59d87fc224d96bd215aaa4e02ed25",
+    "release": "25.4R1",
+    "sha256": {
+      "25.4/25.4R1/native/conf-and-rpcs/common/models/junos-common-types@2025-01-01.yang": "d2539516ed62423c8a256744d4b5f5bc7834cd4fbf25907adeeeec09663e14b9",
+      "25.4/25.4R1/native/conf-and-rpcs/junos-es/conf/models/junos-es-conf-root@2025-01-01.yang": "e4b58af9ebd6c672ac43fe7bea850c548cf0c6191c6d196da9efa8406d44b79f",
+      "25.4/25.4R1/native/conf-and-rpcs/junos-es/conf/models/junos-es-conf-vlans@2025-01-01.yang": "b99e51e12517332afe94929bdaa9b721baeaa920913dcf36b18f1f626fd579db"
+    }
+  },
+  "root": {
+    "name": "root",
+    "type": "container",
+    "children": [
+      {
+        "name": "configuration",
+        "type": "container",
+        "children": [
+          {
+            "name": "vlans",
+            "type": "container",
+            "children": [
+              {
+                "name": "vlan",
+                "type": "list",
+                "key": "name",
+                "children": [
+                  {
+                    "name": "name",
+                    "type": "leaf",
+                    "leaf-type": "string"
+                  },
+                  {
+                    "name": "activate-on-local-ports",
+                    "type": "leaf",
+                    "leaf-type": "empty"
+                  },
+                  {
+                    "name": "forwarding-options",
+                    "type": "container"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

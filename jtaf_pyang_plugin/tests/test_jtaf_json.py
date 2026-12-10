@@ -93,6 +93,29 @@ module enummod {
     assert isinstance(status["enums"], list) and len(status["enums"]) >= 1
 
 
+def test_declared_status_and_empty_typedef(tmp_path: Path):
+    data = run_pyang("""
+module test {
+  namespace "urn:test"; prefix t;
+  typedef toggle { type empty; }
+  container retired {
+    status deprecated;
+    choice mode {
+      status obsolete;
+      case old { leaf enable { type toggle; } }
+    }
+  }
+}
+""", Path(__file__).resolve().parents[1], tmp_path)
+    parent, = data["root"]["children"]
+    choice, = parent["children"]
+    case, = choice["children"]
+    leaf, = case["children"]
+    assert (parent["status"], choice["status"]) == ("deprecated", "obsolete")
+    assert "status" not in leaf
+    assert (leaf["leaf-type"], leaf["base-type"]) == ("toggle", "empty")
+
+
 def test_leaf_list_definition(tmp_path: Path):
     """Test leaf-list statement from RFC 7950 Section 7.7"""
     plugin_dir = Path(__file__).resolve().parents[1]

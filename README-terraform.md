@@ -38,6 +38,9 @@ pyang --plugindir $(jtaf-pyang-plugindir) -f jtaf -p examples/yang/18.2/18.2R3/c
 ```
 
 This repository ships YANG examples under `examples/yang/18.2`.
+For other releases, the [family input inventory](scripts/release/README.md)
+locates candidate configuration models in a pinned Juniper/yang revision.
+An inventory entry is not a prebuilt provider or a device support claim.
 
 ---
 

@@ -233,7 +233,7 @@ def _generate_generic_provider(resources, device_type, fingerprint):
                     ignored.add(item)
         # Skip test files in the output
         for item in contents:
-            if item.endswith('_test.go'):
+            if item.endswith('_test.go') or item == 'testdata':
                 ignored.add(item)
         return ignored
 

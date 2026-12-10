@@ -1,0 +1,64 @@
+{
+  "source": {
+    "commit": "7a619c35c7d59d87fc224d96bd215aaa4e02ed25",
+    "release": "25.2R1",
+    "sha256": {
+      "25.2/25.2R1/native/conf-and-rpcs/common/models/junos-common-types@2025-01-01.yang": "55a0da285549749cdca8a4325d163afec04b31b25a9e88dd6fa6b932c42c4fa6",
+      "25.2/25.2R1/native/conf-and-rpcs/junos-es/conf/models/junos-es-conf-root@2025-01-01.yang": "f84fd37d483c1589c207042d43bea0d3d37feb0bbbc12bf313443b3435350595",
+      "25.2/25.2R1/native/conf-and-rpcs/junos-es/conf/models/junos-es-conf-vlans@2025-01-01.yang": "b19373a152da22f420b5a38386f5d7e12a916c6bf15890a4286a0f3a2b2a41ed"
+    }
+  },
+  "root": {
+    "name": "root",
+    "type": "container",
+    "children": [
+      {
+        "name": "configuration",
+        "type": "container",
+        "children": [
+          {
+            "name": "vlans",
+            "type": "container",
+            "children": [
+              {
+                "name": "vlan",
+                "type": "list",
+                "key": "name",
+                "children": [
+                  {
+                    "name": "name",
+                    "type": "leaf",
+                    "leaf-type": "string"
+                  },
+                  {
+                    "name": "no-local-switching",
+                    "type": "leaf",
+                    "leaf-type": "empty"
+                  },
+                  {
+                    "name": "forwarding-options",
+                    "type": "container",
+                    "children": [
+                      {
+                        "name": "dhcp-relay",
+                        "type": "container",
+                        "status": "deprecated",
+                        "children": [
+                          {
+                            "name": "arp-inspection",
+                            "type": "leaf",
+                            "leaf-type": "empty"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,9 +1,72 @@
 package patch
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"testing"
 )
+
+func TestPublishedESSchemaMetadata(t *testing.T) {
+	for _, release := range []string{"25.2R1", "25.4R1"} {
+		t.Run(release, func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/releases/es-" + release + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var source TrimmedSchemaWrapper
+			if err := json.Unmarshal(raw, &source); err != nil {
+				t.Fatal(err)
+			}
+			bin, err := CompileSchema(source.Root.Children).MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := UnmarshalSchema(bin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			older := release == "25.2R1"
+			for _, tc := range []struct {
+				path   string
+				exists bool
+				empty  bool
+				status string
+			}{
+				{"name", true, false, ""},
+				{"no-local-switching", older, true, ""},
+				{"activate-on-local-ports", !older, true, ""},
+				{"forwarding-options/dhcp-relay", older, false, "deprecated"},
+				{"forwarding-options/dhcp-relay/arp-inspection", older, true, "deprecated"},
+			} {
+				n, ok := s.Lookup("vlans/vlan/" + tc.path)
+				if ok != tc.exists || ok && (n.EmptyLeaf != tc.empty || n.Status != tc.status) {
+					t.Errorf("%s: got %+v, exists=%t; want %+v", tc.path, n, ok, tc)
+				}
+			}
+		})
+	}
+}
+
+func TestStatusThroughFlattenedChoices(t *testing.T) {
+	s := CompileSchema([]SchemaNode{
+		{Name: "toggle", Type: "leaf", LeafType: "switch", BaseType: "empty"},
+		{Name: "choice", Type: "choice", Status: "obsolete", Children: []SchemaNode{
+			{Name: "case", Type: "case", Children: []SchemaNode{
+				{Name: "toggle", Type: "leaf", LeafType: "empty"},
+				{Name: "old", Type: "leaf", LeafType: "string", Status: "deprecated"},
+			}},
+		}},
+	})
+	toggle, ok := s.Lookup("toggle")
+	if !ok || !toggle.EmptyLeaf || toggle.Status != "" {
+		t.Errorf("current path to typedef'd empty leaf lost: %+v", toggle)
+	}
+	old, ok := s.Lookup("old")
+	if !ok || old.Status != "obsolete" || old.EmptyLeaf {
+		t.Errorf("status of flattened choice lost: %+v", old)
+	}
+}
 
 // schemaTestNodes has a choice with the same node in two cases, and nodes
 // named "configuration" below the root, as Junos has (system archival

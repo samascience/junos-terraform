@@ -41,6 +41,9 @@ type schemaRecord struct {
 const (
 	flagPresence uint8 = 1 << iota
 	flagOrderedByUser
+	flagEmptyLeaf
+	flagDeprecated
+	flagObsolete
 )
 
 // NodeInfo is what the patch engine needs to know about a schema node.
@@ -54,6 +57,11 @@ type NodeInfo struct {
 	OrderedByUser bool
 	// Presence: the container's existence is configuration.
 	Presence bool
+	// EmptyLeaf includes typedefs whose built-in type is empty.
+	EmptyLeaf bool
+	// Status includes ancestor declarations, even on flattened choices/cases.
+	// The zero value means current, including for legacy compiled schemas.
+	Status string
 }
 
 // Len returns the number of nodes, <configuration> included.
@@ -79,12 +87,21 @@ func (s *Schema) Child(id SchemaNodeID, i int) SchemaNodeID {
 // Info returns what the patch engine needs to know about a node.
 func (s *Schema) Info(id SchemaNodeID) NodeInfo {
 	r := s.nodes[id]
+	var status string
+	switch {
+	case r.flags&flagObsolete != 0:
+		status = "obsolete"
+	case r.flags&flagDeprecated != 0:
+		status = "deprecated"
+	}
 	return NodeInfo{
 		Name:          s.names[r.name],
 		Kind:          r.kind,
 		ListKey:       s.names[r.key],
 		OrderedByUser: r.flags&flagOrderedByUser != 0,
 		Presence:      r.flags&flagPresence != 0,
+		EmptyLeaf:     r.flags&flagEmptyLeaf != 0,
+		Status:        status,
 	}
 }
 
@@ -148,7 +165,7 @@ func CompileSchema(roots []SchemaNode) *Schema {
 	for i := 0; i < len(queue); i++ {
 		children = children[:0]
 		for _, n := range queue[i] {
-			children = flattenChoices(children, n.Children)
+			children = flattenChoices(children, n.Children, n.Status)
 		}
 		groups := mergeSiblings(children)
 		r := &b.s.nodes[i]
@@ -164,11 +181,18 @@ func CompileSchema(roots []SchemaNode) *Schema {
 
 // flattenChoices appends nodes to out, with every YANG choice and case node
 // replaced by its children.
-func flattenChoices(out []*SchemaNode, nodes []SchemaNode) []*SchemaNode {
+func flattenChoices(out []*SchemaNode, nodes []SchemaNode, inherited string) []*SchemaNode {
 	for i := range nodes {
 		n := &nodes[i]
+		if inherited == "obsolete" && n.Status != "obsolete" ||
+			inherited == "deprecated" && (n.Status == "" || n.Status == "current") {
+			// The JSON tree may also be used for a different projection.
+			child := *n
+			child.Status = inherited
+			n = &child
+		}
 		if n.Type == "choice" || n.Type == "case" {
-			out = flattenChoices(out, n.Children)
+			out = flattenChoices(out, n.Children, n.Status)
 			continue
 		}
 		if n.Name != "" {
@@ -231,7 +255,12 @@ func (b *schemaBuilder) name(n string) uint32 {
 // last one's kind and key, and any one's flags.
 func (b *schemaBuilder) record(group []*SchemaNode) schemaRecord {
 	r := schemaRecord{name: b.name(group[0].Name)}
+	// A merged XML path is deprecated only if *every* way to reach it is.
+	allEmpty, allDeprecated, allObsolete := true, true, true
 	for _, n := range group {
+		allEmpty = allEmpty && n.Type == "leaf" && (n.LeafType == "empty" || n.BaseType == "empty")
+		allDeprecated = allDeprecated && (n.Status == "deprecated" || n.Status == "obsolete")
+		allObsolete = allObsolete && n.Status == "obsolete"
 		switch n.Type {
 		case "list":
 			r.kind = KindList
@@ -254,6 +283,14 @@ func (b *schemaBuilder) record(group []*SchemaNode) schemaRecord {
 	}
 	if r.kind != KindContainer {
 		r.flags &^= flagPresence
+	}
+	if allEmpty {
+		r.flags |= flagEmptyLeaf
+	}
+	if allObsolete {
+		r.flags |= flagObsolete
+	} else if allDeprecated {
+		r.flags |= flagDeprecated
 	}
 	return r
 }
