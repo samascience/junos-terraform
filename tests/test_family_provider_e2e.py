@@ -83,7 +83,8 @@ def test_family_provider_lifecycle(tmp_path):
     env = {**os.environ, "CHECKPOINT_DISABLE": "1", "TF_IN_AUTOMATION": "1"}
     candidate = tmp_path / "candidate"
     run([sys.executable, "scripts/release/build_family.py", "es",
-         "--manifest", str(inputs), "--initialize-registry", "--output", str(candidate)], ROOT, env)
+         "--manifest", str(inputs), "--registry", "scripts/release/fixtures/es-registry.json",
+         "--output", str(candidate)], ROOT, env)
     tf = tmp_path / "tf"
     tf.mkdir()
     rc = tmp_path / "terraformrc"

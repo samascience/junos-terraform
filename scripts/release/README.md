@@ -31,7 +31,7 @@ generator installed (`python -m pip install -e . pyang==2.7.1`):
 ```sh
 # Small ES schema slices; no upstream YANG or device access needed.
 python scripts/release/build_family.py es --manifest scripts/release/fixtures/es-inputs.json \
-  --initialize-registry --output es-fixture
+  --registry scripts/release/fixtures/es-registry.json --output es-fixture
 bash scripts/release/check_install.sh es-fixture/dist fixture-install
 (cd es-fixture/terraform-provider-junos-es && \
   go run ./cmd/compileschema export schema.bin.gz 25.2R1 ../es-schema.json.gz)
