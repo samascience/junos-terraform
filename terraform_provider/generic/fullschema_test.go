@@ -3,14 +3,17 @@ package generic
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"os"
 	"runtime"
 	"testing"
 	"time"
 
+	"terraform_provider/netconf"
 	"terraform_provider/patch"
 
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
@@ -224,4 +227,52 @@ func TestFullSchemaServesSchema(t *testing.T) {
 	t.Logf("LoadSchema:       %v", loadDur)
 	t.Logf("top-level attrs:  %d", len(objType.AttributeTypes))
 	t.Logf("nodes:            %d", schema.Len())
+}
+
+// The candidate gate invokes this once per artifact in a fresh process. This
+// isolates provider-side costs from Terraform Core, SSH and the Go build cache.
+func TestCandidateSchemaAndPlanCost(t *testing.T) {
+	path := os.Getenv("JTAF_BENCH_SCHEMA")
+	if path == "" {
+		t.Skip("set JTAF_BENCH_SCHEMA to a compressed family or single-release artifact")
+	}
+	raw := readSchema(t, path)
+	base := heapMB()
+	s := NewServer("junos-benchmark", raw)
+	start := time.Now()
+	schema, err := s.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDiags(t, schema.Diagnostics)
+	cold := time.Since(start)
+	l, err := s.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &familyDevice{}
+	if l.catalog != nil {
+		client.id = netconf.DeviceIdentity{Family: l.catalog.Family, Release: l.catalog.Releases[0]}
+	}
+	start = time.Now()
+	noDiags(t, configureFamily(t, s, client))
+	configure := time.Since(start)
+	resident := heapMB() - base
+	v := jsonValue(t, l.typ, `{"resource_name":"benchmark"}`)
+	req := &tfprotov6.PlanResourceChangeRequest{
+		TypeName: s.resourceType, Config: dv(t, l.typ, v), ProposedNewState: dv(t, l.typ, v),
+		PriorState: dv(t, l.typ, tftypes.NewValue(l.typ, nil)),
+	}
+	start = time.Now()
+	plan, err := s.PlanResourceChange(context.Background(), req)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDiags(t, plan.Diagnostics)
+	if plan.PlannedState == nil {
+		t.Fatal("no planned state returned")
+	}
+	t.Logf("schema=%s nodes=%d cold_schema=%s configure=%s configured_heap_delta_mib=%.2f minimal_create_plan=%s",
+		path, l.compiled.Len(), cold, configure, resident, elapsed)
 }

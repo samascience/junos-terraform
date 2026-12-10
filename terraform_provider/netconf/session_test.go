@@ -22,7 +22,7 @@ func (f *fakeSession) do(_ context.Context, op string) ([]byte, error) {
 	return []byte(f.reply), nil
 }
 
-func (f *fakeSession) close() error {
+func (f *fakeSession) close(context.Context) error {
 	f.closed = true
 	return nil
 }

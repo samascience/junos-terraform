@@ -1,6 +1,8 @@
+import asyncio
 import importlib.util
 import json
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -83,6 +85,63 @@ def test_collect_device_specs_reads_escaped_newlines(tmp_path):
     specs = MODULE._collect_device_specs(args)
 
     assert specs == ["spine1:8311", "leaf1:8301", "leaf2:8302"]
+
+
+@pytest.mark.parametrize("spec", ["leaf:8301:es", "leaf:8301:typo:25.2R1", "leaf:8301:mx:", "leaf:notaport"])
+def test_invalid_identity_listener_specs(spec):
+    with pytest.raises(ValueError):
+        MODULE._parse_device_spec(spec)
+
+
+def test_listener_identity_is_independent_and_read_only(tmp_path):
+    devices = tmp_path / "devices.txt"
+    devices.write_text("legacy:0\\nlooks-like-mx:0:evo:22.4R1.11-EVO\n", encoding="utf-8")
+    args = MODULE.argparse.Namespace(
+        device=["looks-like-qfx:0:es:25.4R1-S2.4"], devices_file=str(devices),
+        host="127.0.0.1", username="tester", password="mock-password", disable_auth=False,
+    )
+    ns = "{urn:ietf:params:xml:ns:netconf:base:1.0}"
+
+    async def probe(port):
+        async with MODULE.asyncssh.connect(
+            args.host, port=port, username=args.username, password=args.password, known_hosts=None,
+        ) as connection:
+            async with connection.create_process(subsystem="netconf") as proc:
+                await proc.stdout.readuntil(MODULE.MSG_SEP)
+                proc.stdin.write(MODULE.HELLO + MODULE.MSG_SEP)
+                replies = []
+                for i, op in enumerate(("get-system-information", "get-software-information"), 1):
+                    proc.stdin.write(
+                        f'<rpc message-id="{i}" xmlns:j="urn:example:junos"><j:{op}/></rpc>{MODULE.MSG_SEP}'
+                    )
+                    frame = await proc.stdout.readuntil(MODULE.MSG_SEP)
+                    reply = ET.fromstring(frame.removesuffix(MODULE.MSG_SEP))
+                    assert reply.attrib["message-id"] == str(i)
+                    replies.append(reply)
+                return replies
+
+    async def check():
+        host_key = MODULE.asyncssh.generate_private_key("ssh-ed25519")
+        listeners, states = await MODULE._start_device_listeners(args, host_key, MODULE._collect_device_specs(args))
+        try:
+            old, legacy, evolved = await asyncio.gather(*(probe(server.get_port()) for server in listeners))
+            for replies, model, family, release in (
+                (old, "vSRX", "junos-es", "25.4R1-S2.4"),
+                (evolved, "ptx10008", "junos-evo", "22.4R1.11-EVO"),
+            ):
+                sys_info = replies[0].find(f"{ns}system-information")
+                sw_info = replies[1].find(f"{ns}software-information")
+                assert sys_info.findtext(f"{ns}hardware-model") == sw_info.findtext(f"{ns}product-model") == model
+                assert sys_info.findtext(f"{ns}os-name") == sw_info.findtext(f"{ns}os-name") == family
+                assert sys_info.findtext(f"{ns}os-version") == sw_info.findtext(f"{ns}junos-version") == release
+            assert all(reply.findtext(f"{ns}rpc-error/{ns}error-tag") == "operation-not-supported" for reply in legacy)
+            for state in states.values():
+                assert not (state.candidate_config or state.running_config or state.submitted_xml)
+                assert [h["op"] for h in state.history] == ["get-system-information", "get-software-information"]
+        finally:
+            await MODULE._close_servers(listeners)
+
+    asyncio.run(asyncio.wait_for(check(), timeout=10))
 
 
 def test_device_ssh_server_validates_password_when_auth_enabled():

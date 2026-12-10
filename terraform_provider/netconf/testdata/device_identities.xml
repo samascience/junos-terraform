@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<!-- Identity-field excerpts only. No package lists, serial numbers, or hostnames.
+     These exercise published observations; they are not qualification on live devices. -->
+<fixtures>
+  <!-- Juniper/netconf-perl, docker/README.md (f2d1b310de7494e2a1f2277c45010a4548aa71db). -->
+  <sample family="mx" release="16.1R3.10" rpc="get-system-information">
+    <system-information><hardware-model>vmx</hardware-model><os-name>junos</os-name><os-version>16.1R3.10</os-version></system-information>
+  </sample>
+  <!-- Juniper/py-junos-eznc, tests/unit/facts/rpc-reply/sw_info_srx_cluster_get-software-information.xml
+       (4143605d24e5b32888b38440e5d04fbafcd443b8). -->
+  <sample family="es" release="17.3-2017-07-02.0_RELEASE_173_THROTTLE" rpc="get-software-information">
+    <multi-routing-engine-results>
+      <multi-routing-engine-item><re-name>node0</re-name><software-information>
+        <product-model>srx5800</product-model><product-name>srx5800</product-name><jsr/>
+        <junos-version>17.3-2017-07-02.0_RELEASE_173_THROTTLE</junos-version>
+      </software-information></multi-routing-engine-item>
+      <multi-routing-engine-item><re-name>node1</re-name><software-information>
+        <product-model>srx5800</product-model><product-name>srx5800</product-name><jsr/>
+        <junos-version>17.3-2017-07-02.0_RELEASE_173_THROTTLE</junos-version>
+      </software-information></multi-routing-engine-item>
+    </multi-routing-engine-results>
+  </sample>
+  <!-- bryanbuck/nethelper, backend/tests/fixtures/junos-live/software-information.xml (blob 809269af3dae8dd0113cc8ddebeb1b2a548b29ef). -->
+  <sample family="ex" release="24.4R2.25" rpc="get-software-information">
+    <multi-routing-engine-results><multi-routing-engine-item><re-name>fpc0</re-name>
+      <software-information><product-model>ex4000-12mp</product-model><product-name>ex4000-12mp</product-name>
+        <os-name>junos-ex</os-name><junos-version>24.4R2.25</junos-version>
+      </software-information>
+    </multi-routing-engine-item></multi-routing-engine-results>
+  </sample>
+  <!-- Juniper/py-junos-eznc, sw_info_nfx_get-software-information.xml (same revision as SRX). -->
+  <sample family="nfx" release="15.1X53-D45.3.secure [dc-builder]" rpc="get-software-information">
+    <software-information><product-model>nfx250_s2_10_t</product-model><product-name>nfx250_s2_10_t</product-name>
+      <version-information><component>MGD</component><release>15.1X53-D45.3.secure [dc-builder]</release></version-information>
+    </software-information>
+  </sample>
+  <!-- exsver/netconf, junos/Inventory.go (blob 1943eff17ace319ff5efa8392729e7b56fb71e50). -->
+  <sample family="qfx" release="15.1X53-D30.5" rpc="get-system-information">
+    <system-information><hardware-model>qfx5200-32c-32q</hardware-model><os-name>junos-qfx</os-name><os-version>15.1X53-D30.5</os-version></system-information>
+  </sample>
+  <!-- Field reconstruction from mechubsec/rustjunosmcp's junos-catalog/catalog/notes/rpc/get-system-information.md
+       (blob cc927ea163ecd84effde68e3d2a22daba8b37ca2); Juniper Pathfinder SRX440 lists Junos OS Evolved. -->
+  <sample family="evo" release="25.4X300-D40.2-EVO" rpc="get-system-information">
+    <system-information><hardware-model>srx440</hardware-model><os-name>junos-es</os-name><os-version>25.4X300-D40.2-EVO</os-version></system-information>
+  </sample>
+</fixtures>

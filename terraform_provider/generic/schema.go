@@ -32,8 +32,8 @@ func buildAttributes(s *patch.Schema, parent patch.SchemaNodeID) ([]*tfprotov6.S
 	attrs := make([]*tfprotov6.SchemaAttribute, 0, len(nodes))
 	types := make(map[string]tftypes.Type, len(nodes))
 	for _, n := range nodes {
-		name := SanitizeName(s.Name(n))
-		switch s.Kind(n) {
+		name, kind := s.Binding(n)
+		switch kind {
 		case patch.KindLeaf:
 			attrs = append(attrs, &tfprotov6.SchemaAttribute{Name: name, Type: tftypes.String, Optional: true})
 			types[name] = tftypes.String

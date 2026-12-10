@@ -7,6 +7,7 @@ It is designed to emulate the core Junos config flow needed by this repo:
 - Candidate vs running config lifecycle
 - `load-configuration`, `edit-config` delete, `commit`, `discard-changes`
 - `get-configuration` responses by group
+- Optional per-listener `get-system-information` and `get-software-information` replies
 - Optional per-device state dump for post-test debugging
 
 ## Requirements
@@ -37,6 +38,23 @@ python netconf_mock/netconf_mock_server.py \
 
 The process runs until it receives `SIGINT`/`SIGTERM` (for example `Ctrl+C`).
 
+### Mocking device identities
+
+For a family provider, append `:family:release` to **each** listener that should report an identity:
+
+```bash
+python netconf_mock/netconf_mock_server.py \
+  --device old:18301:es:25.2R1.8 \
+  --device new:18302:es:25.4R1.4
+```
+
+The same optional suffix works in a devices file. Families: `mx`, `es` (SRX),
+`ex`, `nfx`, `qfx`, `evo`. Supply the release as the device would report it
+(for example `22.4R1.11-EVO`). Both read-only RPCs return structured Junos
+fields; they do not derive identity from the listener name. A legacy `name:port`
+listener serves configuration as before, but answers identity RPCs with
+`operation-not-supported`. These replies are simulations, not hardware qualification.
+
 ## Using a Devices File
 
 Instead of repeating `--device`, provide a file with one entry per line:
@@ -62,8 +80,8 @@ python netconf_mock/netconf_mock_server.py \
 - `--host`: bind address for all listeners (default: `127.0.0.1`)
 - `--username`: SSH username required for auth (default: `ci-user`)
 - `--password`: SSH password required for auth (default: `ci-password`)
-- `--device`: `<device-name>:<port>` listener spec; may be repeated
-- `--devices-file`: file with one `<device-name>:<port>` per line
+- `--device`: `name:port[:family:release]` listener spec; may be repeated
+- `--devices-file`: file with one listener spec per line
 - `--disable-auth`: disable SSH auth checks (useful for mock-only compatibility runs)
 - `--state-dump`: optional JSON file written on shutdown with device state/history
 - `--log-level`: logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`)

@@ -16,9 +16,10 @@ import (
 // and reads it back, using the schema to convert between the resource's value
 // and configuration XML.
 type device struct {
-	client netconf.Client
-	schema *patch.Schema
-	typ    tftypes.Object
+	client  netconf.Client
+	schema  *patch.Schema
+	typ     tftypes.Object
+	release *releaseView
 }
 
 // create brings the device to the planned configuration. A device is not a
@@ -45,15 +46,18 @@ func (d *device) reconcile(plan tftypes.Value) (tftypes.Value, error) {
 	}
 	planMap := patch.LeafMapWithSchema(planRoot, d.schema)
 
-	current, err := d.config()
+	raw, current, err := d.configTrees()
 	if err != nil {
 		return tftypes.Value{}, fmt.Errorf("reading current configuration: %w", err)
 	}
 	diff := patch.ComputeDiff(patch.LeafMapWithSchema(current, d.schema), planMap)
+	if err := d.checkEntryOrder(current, planRoot); err != nil {
+		return tftypes.Value{}, err
+	}
 
 	if len(diff) > 0 {
 		name := resourceName(plan)
-		patchXML, err := patch.CreateDiffPatch(diff, name)
+		patchXML, err := d.diffPatch(diff, name, raw)
 		if err != nil {
 			return tftypes.Value{}, fmt.Errorf("building NETCONF patch: %w", err)
 		}
@@ -65,18 +69,47 @@ func (d *device) reconcile(plan tftypes.Value) (tftypes.Value, error) {
 			return tftypes.Value{}, fmt.Errorf("committing configuration: %w", err)
 		}
 
-		verified, err := d.config()
+		raw, verified, err := d.configTrees()
 		if err != nil {
 			return tftypes.Value{}, fmt.Errorf("reading patched configuration: %w", err)
 		}
-		if len(patch.ComputeDiff(patch.LeafMapWithSchema(verified, d.schema), planMap)) == 0 {
+		remaining := patch.ComputeDiff(patch.LeafMapWithSchema(verified, d.schema), planMap)
+		if err := d.checkEntryOrder(verified, planRoot); err != nil {
+			return tftypes.Value{}, err
+		}
+		if len(remaining) == 0 {
 			return plan, nil
+		}
+		if d.release != nil {
+			// A merge cannot complete a removal. Do not mask a failed delete
+			// with a successful commit, or load a fallback over newly seen
+			// unmodeled content that a modeled leaf would replace.
+			for _, change := range remaining {
+				if change.Op == patch.Delete {
+					return tftypes.Value{}, fmt.Errorf("device still contains configuration removed by the patch; refusing fallback merge")
+				}
+			}
+			if err := guardEdits(planRoot, raw, d.schema, 0, "configuration", true); err != nil {
+				return tftypes.Value{}, fmt.Errorf("refusing fallback merge for %s: %w", d.release.description(), err)
+			}
 		}
 		if err := d.load(planRoot); err != nil {
 			return tftypes.Value{}, fmt.Errorf("patch had no effect and fallback update failed: %w", err)
 		}
 		if err := d.client.SendCommit(); err != nil {
 			return tftypes.Value{}, fmt.Errorf("committing fallback update: %w", err)
+		}
+		if d.release != nil {
+			_, verified, err := d.configTrees()
+			if err != nil {
+				return tftypes.Value{}, fmt.Errorf("reading fallback configuration: %w", err)
+			}
+			if len(patch.ComputeDiff(patch.LeafMapWithSchema(verified, d.schema), planMap)) != 0 {
+				return tftypes.Value{}, fmt.Errorf("configuration does not match the plan after fallback commit")
+			}
+			if err := d.checkEntryOrder(verified, planRoot); err != nil {
+				return tftypes.Value{}, err
+			}
 		}
 		return plan, nil
 	}
@@ -98,7 +131,13 @@ func (d *device) delete(state tftypes.Value) error {
 	if len(diff) == 0 {
 		return nil
 	}
-	patchXML, err := patch.CreateDiffPatch(diff, resourceName(state))
+	var raw *patch.Node
+	if d.release != nil {
+		if raw, err = d.rawConfig(); err != nil {
+			return fmt.Errorf("reading configuration before deletion: %w", err)
+		}
+	}
+	patchXML, err := d.diffPatch(diff, resourceName(state), raw)
 	if err != nil {
 		return fmt.Errorf("building delete patch: %w", err)
 	}
@@ -108,6 +147,18 @@ func (d *device) delete(state tftypes.Value) error {
 	if err := d.client.SendCommit(); err != nil {
 		return fmt.Errorf("committing configuration: %w", err)
 	}
+	if d.release != nil {
+		_, verified, err := d.configTrees()
+		if err != nil {
+			return fmt.Errorf("reading deleted configuration: %w", err)
+		}
+		observed := patch.LeafMapWithSchema(verified, d.schema)
+		for path := range diff {
+			if _, remains := observed[path]; remains {
+				return fmt.Errorf("configuration remains after delete: %s", path)
+			}
+		}
+	}
 	return nil
 }
 
@@ -115,7 +166,7 @@ func (d *device) delete(state tftypes.Value) error {
 // entries in the order they have in reference (the plan or prior state) where
 // the device's order is not significant, and reference's resource_name.
 func (d *device) read(reference tftypes.Value) (tftypes.Value, error) {
-	current, err := d.config()
+	_, current, err := d.configTrees()
 	if err != nil {
 		return tftypes.Value{}, fmt.Errorf("reading configuration: %w", err)
 	}
@@ -125,9 +176,27 @@ func (d *device) read(reference tftypes.Value) (tftypes.Value, error) {
 // state returns a configuration read from the device (config) as the
 // resource's state, ordered like reference and with its resource_name.
 func (d *device) state(current *patch.Node, reference tftypes.Value) (tftypes.Value, error) {
-	refRoot, err := ValueToConfig(reference, d.schema)
+	orderRef := reference
+	if d.release != nil && bindingOf(reference) != d.release.stamp() {
+		// Previous state may use a different release's key or wider shape.
+		// It is not authoritative input for this release's XML converter.
+		orderRef = tftypes.NewValue(d.typ, nil)
+	}
+	refRoot, err := ValueToConfig(orderRef, d.schema)
 	if err != nil {
 		return tftypes.Value{}, err
+	}
+	if d.release != nil {
+		_ = projectedOrder(current, refRoot, d.schema, 0, "configuration", false)
+		v, err := ConfigToValue(current, d.schema, d.typ)
+		if err != nil {
+			return tftypes.Value{}, err
+		}
+		v, err = withResourceName(v, reference, d.typ)
+		if err != nil {
+			return tftypes.Value{}, err
+		}
+		return d.withBinding(v)
 	}
 	currentXML, err := patch.MarshalTree(current)
 	if err != nil {
@@ -158,9 +227,7 @@ type rawConfiguration struct {
 	Inner   []byte   `xml:",innerxml"`
 }
 
-// config reads the device's configuration, keeping only what the schema
-// models, in schema order: the form the plan is compared with.
-func (d *device) config() (*patch.Node, error) {
+func (d *device) rawConfig() (*patch.Node, error) {
 	var raw rawConfiguration
 	if err := d.client.MarshalConfig(&raw); err != nil {
 		return nil, err
@@ -169,15 +236,22 @@ func (d *device) config() (*patch.Node, error) {
 	doc.WriteString("<configuration>")
 	doc.Write(raw.Inner)
 	doc.WriteString("</configuration>")
-	tree, err := patch.BuildTree(doc.Bytes())
+	return patch.BuildTree(doc.Bytes())
+}
+
+// Keep the raw tree for destructive-operation checks. Only the projected,
+// canonical tree may enter the Terraform diff or state.
+func (d *device) configTrees() (*patch.Node, *patch.Node, error) {
+	tree, err := d.rawConfig()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	v, err := ConfigToValue(tree, d.schema, d.typ)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return ValueToConfig(v, d.schema)
+	model, err := ValueToConfig(v, d.schema)
+	return tree, model, err
 }
 
 // load merges a configuration into the device's candidate configuration.

@@ -14,9 +14,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// Serve runs the generic provider for schema (the embedded, raw or gzipped
-// JSON schema) as a Terraform plugin. providerType is the provider's type name
-// (junos-srx); its one resource is terraform-provider-<providerType>.
+// Serve runs a single-model or family catalog provider as a Terraform plugin.
+// The embedded model may be raw or gzipped. providerType is the provider's
+// type name (junos-srx); its one resource is terraform-provider-<providerType>.
 //
 // The provider speaks the plugin protocol directly, without
 // terraform-plugin-framework: the resource's value is converted to and from
@@ -28,45 +28,73 @@ func Serve(address, providerType string, schema []byte, debug bool) error {
 	if debug {
 		opts = append(opts, tf6server.WithManagedDebug())
 	}
-	srv := NewServer(providerType, schema)
-	return tf6server.Serve(address, func() tfprotov6.ProviderServer { return srv }, opts...)
+	model := &embeddedModel{raw: schema}
+	return tf6server.Serve(address, func() tfprotov6.ProviderServer {
+		return newServer(providerType, model)
+	}, opts...)
 }
 
 // Server is the generic provider's plugin protocol server.
 type Server struct {
 	resourceType string
-	schemaRaw    []byte
-
-	loadOnce sync.Once
-	loaded   *loadedSchema
-	loadErr  error
+	*embeddedModel
+	newClient func(username, password, key, host string, port int) (netconf.Client, error)
 
 	mu     sync.Mutex
 	client netconf.Client
+	bound  *releaseView
+}
+
+type embeddedModel struct {
+	raw      []byte
+	loadOnce sync.Once
+	loaded   *loadedSchema
+	loadErr  error
+}
+
+type compiledModel struct {
+	compiled    *patch.Schema
+	catalog     *patch.FamilyCatalog
+	fingerprint string
 }
 
 type loadedSchema struct {
-	compiled *patch.Schema
-	schema   *tfprotov6.Schema
-	typ      tftypes.Object
+	compiledModel
+	schema *tfprotov6.Schema
+	typ    tftypes.Object
 }
 
 var _ tfprotov6.ProviderServer = (*Server)(nil)
 
 // NewServer returns a server for schema; the schema is loaded on first use.
 func NewServer(providerType string, schema []byte) *Server {
-	return &Server{resourceType: "terraform-provider-" + providerType, schemaRaw: schema}
+	return newServer(providerType, &embeddedModel{raw: schema})
 }
 
-func (s *Server) load() (*loadedSchema, error) {
+func newServer(providerType string, model *embeddedModel) *Server {
+	return &Server{resourceType: "terraform-provider-" + providerType, embeddedModel: model, newClient: netconf.NewClient}
+}
+
+func (s *embeddedModel) load() (*loadedSchema, error) {
 	s.loadOnce.Do(func() {
-		nodes, err := LoadSchema(s.schemaRaw)
+		model, err := decodeModel(s.raw)
 		if err != nil {
 			s.loadErr = err
 			return
 		}
-		schema, typ := BuildSchema(nodes)
-		s.loaded = &loadedSchema{compiled: nodes, schema: schema, typ: typ}
+		schema, typ := BuildSchema(model.compiled)
+		if model.catalog != nil {
+			if _, used := typ.AttributeTypes[bindingAttribute]; used {
+				s.loadErr = fmt.Errorf("reserved family attribute %q is already bound", bindingAttribute)
+				return
+			}
+			schema.Block.Attributes = append(schema.Block.Attributes, &tfprotov6.SchemaAttribute{
+				Name: bindingAttribute, Type: tftypes.String, Computed: true,
+				Description: "Device family, reported release, selected model and catalog fingerprint for this plan.",
+			})
+			typ.AttributeTypes[bindingAttribute] = tftypes.String
+		}
+		s.loaded = &loadedSchema{compiledModel: model, schema: schema, typ: typ}
 	})
 	return s.loaded, s.loadErr
 }
@@ -77,10 +105,16 @@ func (s *Server) device() (*device, []*tfprotov6.Diagnostic) {
 		return nil, errorDiag("Invalid embedded schema", err)
 	}
 	s.mu.Lock()
-	client := s.client
+	client, bound := s.client, s.bound
 	s.mu.Unlock()
 	if client == nil {
 		return nil, errorDiag("Provider not configured", fmt.Errorf("no NETCONF client"))
+	}
+	if l.catalog != nil {
+		if bound == nil {
+			return nil, errorDiag("Provider not configured", fmt.Errorf("no selected release"))
+		}
+		return &device{client: client, schema: bound.schema, typ: l.typ, release: bound}, nil
 	}
 	return &device{client: client, schema: l.compiled, typ: l.typ}, nil
 }
@@ -131,10 +165,17 @@ var providerSchema = &tfprotov6.Schema{Block: &tfprotov6.SchemaBlock{Attributes:
 }}}
 
 func (s *Server) GetMetadata(context.Context, *tfprotov6.GetMetadataRequest) (*tfprotov6.GetMetadataResponse, error) {
-	return &tfprotov6.GetMetadataResponse{
+	resp := &tfprotov6.GetMetadataResponse{
 		ServerCapabilities: &tfprotov6.ServerCapabilities{},
 		Resources:          []tfprotov6.ResourceMetadata{{TypeName: s.resourceType}},
-	}, nil
+	}
+	l, err := s.load()
+	if err != nil {
+		resp.Diagnostics = errorDiag("Invalid embedded schema", err)
+	} else {
+		resp.ServerCapabilities.PlanDestroy = l.catalog != nil
+	}
+	return resp, nil
 }
 
 func (s *Server) GetProviderSchema(context.Context, *tfprotov6.GetProviderSchemaRequest) (*tfprotov6.GetProviderSchemaResponse, error) {
@@ -149,6 +190,7 @@ func (s *Server) GetProviderSchema(context.Context, *tfprotov6.GetProviderSchema
 		return resp, nil
 	}
 	resp.ResourceSchemas[s.resourceType] = l.schema
+	resp.ServerCapabilities.PlanDestroy = l.catalog != nil
 	return resp, nil
 }
 
@@ -160,8 +202,15 @@ func (s *Server) ValidateProviderConfig(_ context.Context, req *tfprotov6.Valida
 	return &tfprotov6.ValidateProviderConfigResponse{PreparedConfig: req.Config}, nil
 }
 
-func (s *Server) ConfigureProvider(_ context.Context, req *tfprotov6.ConfigureProviderRequest) (*tfprotov6.ConfigureProviderResponse, error) {
+func (s *Server) ConfigureProvider(ctx context.Context, req *tfprotov6.ConfigureProviderRequest) (*tfprotov6.ConfigureProviderResponse, error) {
 	resp := &tfprotov6.ConfigureProviderResponse{}
+	// A refused reconfiguration must not leave the previous device writable.
+	_ = s.closeClient()
+	l, err := s.load()
+	if err != nil {
+		resp.Diagnostics = errorDiag("Invalid embedded schema", err)
+		return resp, nil
+	}
 	v, err := req.Config.Unmarshal(providerType)
 	if err != nil {
 		resp.Diagnostics = errorDiag("Invalid provider configuration", err)
@@ -187,16 +236,41 @@ func (s *Server) ConfigureProvider(_ context.Context, req *tfprotov6.ConfigurePr
 			port = int(i)
 		}
 	}
-	client, err := netconf.NewClient(str("username"), str("password"), str("sshkey"), str("host"), port)
+	if l.catalog != nil {
+		for _, name := range []string{"host", "username", "port", "sshkey", "password"} {
+			if !attrs[name].IsKnown() {
+				resp.Diagnostics = errorDiag("Cannot identify the configured device", fmt.Errorf("%s must be known before selecting a Junos model", name))
+				return resp, nil
+			}
+		}
+		if str("host") == "" || str("username") == "" || port < 1 || port > 65535 {
+			resp.Diagnostics = errorDiag("Cannot identify the configured device", fmt.Errorf("a host, username and valid NETCONF port are required"))
+			return resp, nil
+		}
+	}
+	client, err := s.newClient(str("username"), str("password"), str("sshkey"), str("host"), port)
 	if err != nil {
 		resp.Diagnostics = errorDiag("Failed to create NETCONF client", err)
 		return resp, nil
+	}
+	var bound *releaseView
+	if l.catalog != nil {
+		var warning *tfprotov6.Diagnostic
+		bound, warning, err = selectRelease(ctx, client, l.compiledModel)
+		if err != nil {
+			_ = client.Close()
+			resp.Diagnostics = errorDiag("Cannot select a Junos model", err)
+			return resp, nil
+		}
+		if warning != nil {
+			resp.Diagnostics = append(resp.Diagnostics, warning)
+		}
 	}
 	if d := fingerprintDiag(str("schema_fingerprint"), str("host")); d != nil {
 		resp.Diagnostics = append(resp.Diagnostics, d)
 	}
 	s.mu.Lock()
-	s.client = client
+	s.client, s.bound = client, bound
 	s.mu.Unlock()
 	return resp, nil
 }
@@ -219,16 +293,22 @@ func fingerprintDiag(configured, host string) *tfprotov6.Diagnostic {
 
 // StopProvider closes the NETCONF session.
 func (s *Server) StopProvider(context.Context, *tfprotov6.StopProviderRequest) (*tfprotov6.StopProviderResponse, error) {
-	s.mu.Lock()
-	client := s.client
-	s.mu.Unlock()
 	resp := &tfprotov6.StopProviderResponse{}
-	if client != nil {
-		if err := client.Close(); err != nil {
-			resp.Error = err.Error()
-		}
+	if err := s.closeClient(); err != nil {
+		resp.Error = err.Error()
 	}
 	return resp, nil
+}
+
+func (s *Server) closeClient() error {
+	s.mu.Lock()
+	client := s.client
+	s.client, s.bound = nil, nil
+	s.mu.Unlock()
+	if client != nil {
+		return client.Close()
+	}
+	return nil
 }
 
 func (s *Server) ValidateResourceConfig(_ context.Context, req *tfprotov6.ValidateResourceConfigRequest) (*tfprotov6.ValidateResourceConfigResponse, error) {
@@ -264,7 +344,7 @@ func (s *Server) UpgradeResourceState(_ context.Context, req *tfprotov6.UpgradeR
 	return resp, nil
 }
 
-func (s *Server) ReadResource(_ context.Context, req *tfprotov6.ReadResourceRequest) (*tfprotov6.ReadResourceResponse, error) {
+func (s *Server) ReadResource(ctx context.Context, req *tfprotov6.ReadResourceRequest) (*tfprotov6.ReadResourceResponse, error) {
 	resp := &tfprotov6.ReadResourceResponse{NewState: req.CurrentState, Private: req.Private}
 	d, diags := s.device()
 	if diags != nil {
@@ -277,6 +357,10 @@ func (s *Server) ReadResource(_ context.Context, req *tfprotov6.ReadResourceRequ
 		return resp, nil
 	}
 	if current.IsNull() {
+		return resp, nil
+	}
+	if err := d.checkIdentity(ctx); err != nil {
+		resp.Diagnostics = errorDiag("Device identity changed", err)
 		return resp, nil
 	}
 	state, err := d.read(current)
@@ -312,10 +396,35 @@ func (s *Server) PlanResourceChange(_ context.Context, req *tfprotov6.PlanResour
 	if !prior.IsNull() && !proposed.IsNull() && resourceName(prior) != resourceName(proposed) {
 		resp.RequiresReplace = []*tftypes.AttributePath{tftypes.NewAttributePath().WithAttributeName(resourceNameAttribute)}
 	}
+	if l.catalog != nil {
+		d, diags := s.device()
+		if len(diags) != 0 {
+			resp.Diagnostics = diags
+			return resp, nil
+		}
+		config := proposed
+		if req.Config != nil {
+			if config, err = req.Config.Unmarshal(l.typ); err != nil {
+				resp.Diagnostics = errorDiag("Failed to decode resource configuration", err)
+				return resp, nil
+			}
+		}
+		resp.Diagnostics = d.validate(config, true)
+		resp.PlannedPrivate = []byte(d.release.stamp())
+		if !proposed.IsNull() {
+			proposed, err = d.withBinding(proposed)
+			if err == nil {
+				resp.PlannedState, err = dynamicValue(l.typ, proposed)
+			}
+			if err != nil {
+				resp.Diagnostics = append(resp.Diagnostics, errorDiag("Failed to bind resource plan", err)...)
+			}
+		}
+	}
 	return resp, nil
 }
 
-func (s *Server) ApplyResourceChange(_ context.Context, req *tfprotov6.ApplyResourceChangeRequest) (*tfprotov6.ApplyResourceChangeResponse, error) {
+func (s *Server) ApplyResourceChange(ctx context.Context, req *tfprotov6.ApplyResourceChangeRequest) (*tfprotov6.ApplyResourceChangeResponse, error) {
 	resp := &tfprotov6.ApplyResourceChangeResponse{Private: req.PlannedPrivate}
 	d, diags := s.device()
 	if diags != nil {
@@ -333,6 +442,20 @@ func (s *Server) ApplyResourceChange(_ context.Context, req *tfprotov6.ApplyReso
 		return resp, nil
 	}
 
+	if d.release != nil {
+		if err := d.checkPlan(ctx, planned, req.PlannedPrivate); err != nil {
+			resp.Diagnostics = errorDiag("Cannot apply this release-bound plan", err)
+			return resp, nil
+		}
+		toWrite := planned
+		if planned.IsNull() {
+			toWrite = prior
+		}
+		if diags := d.validate(toWrite, false); len(diags) != 0 {
+			resp.Diagnostics = diags
+			return resp, nil
+		}
+	}
 	var state tftypes.Value
 	switch {
 	case planned.IsNull():

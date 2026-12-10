@@ -34,14 +34,15 @@ func ValueToConfig(v tftypes.Value, s *patch.Schema) (*patch.Node, error) {
 func fillElement(el *patch.Node, attrs map[string]tftypes.Value, s *patch.Schema, parent patch.SchemaNodeID) error {
 	for _, n := range keysFirst(s, attributeNodes(s, parent), s.Key(parent)) {
 		name := s.Name(n)
-		v, ok := attrs[SanitizeName(name)]
+		field, wireKind := s.Binding(n)
+		v, ok := attrs[field]
 		if !ok || v.IsNull() {
 			continue
 		}
 		if !v.IsKnown() {
 			return fmt.Errorf("%s: value is not known", name)
 		}
-		switch s.Kind(n) {
+		switch wireKind {
 		case patch.KindLeaf:
 			var text string
 			if err := v.As(&text); err != nil {
@@ -53,7 +54,13 @@ func fillElement(el *patch.Node, attrs map[string]tftypes.Value, s *patch.Schema
 			if err := v.As(&items); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
+			if s.Kind(n) == patch.KindLeaf && len(items) != 1 {
+				return fmt.Errorf("%s: a scalar leaf requires exactly one item", field)
+			}
 			for _, item := range items {
+				if item.IsNull() && s.Kind(n) == patch.KindLeaf {
+					return fmt.Errorf("%s: null leaf-list element", field)
+				}
 				var text string
 				if err := item.As(&text); err != nil {
 					return fmt.Errorf("%s: %w", name, err)
@@ -65,12 +72,25 @@ func fillElement(el *patch.Node, attrs map[string]tftypes.Value, s *patch.Schema
 			if err := v.As(&items); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
+			if s.Kind(n) == patch.KindLeaf && len(items) != 1 {
+				return fmt.Errorf("%s: an empty leaf requires one empty object", field)
+			}
 			for _, item := range items {
+				if item.IsNull() && s.Kind(n) == patch.KindLeaf {
+					return fmt.Errorf("%s: null object", field)
+				}
 				var itemAttrs map[string]tftypes.Value
 				if err := item.As(&itemAttrs); err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
 				child := &patch.Node{Tag: name}
+				if s.Kind(n) == patch.KindLeaf {
+					for attr, v := range itemAttrs {
+						if !v.IsNull() {
+							return fmt.Errorf("%s.%s: an empty leaf cannot have children", field, attr)
+						}
+					}
+				}
 				if err := fillElement(child, itemAttrs, s, n); err != nil {
 					return fmt.Errorf("%s/%w", name, err)
 				}
@@ -122,7 +142,7 @@ func elementToObject(el *patch.Node, s *patch.Schema, parent patch.SchemaNodeID,
 	vals := make(map[string]tftypes.Value, len(typ.AttributeTypes))
 	for _, n := range attributeNodes(s, parent) {
 		tag := s.Name(n)
-		name := SanitizeName(tag)
+		name, wireKind := s.Binding(n)
 		at, ok := typ.AttributeTypes[name]
 		if !ok {
 			return tftypes.Value{}, fmt.Errorf("%s: no attribute %s in the resource type", tag, name)
@@ -132,16 +152,22 @@ func elementToObject(el *patch.Node, s *patch.Schema, parent patch.SchemaNodeID,
 			vals[name] = tftypes.NewValue(at, nil)
 			continue
 		}
-		switch s.Kind(n) {
+		switch wireKind {
 		case patch.KindLeaf:
 			vals[name] = tftypes.NewValue(tftypes.String, els[0].Text)
 		case patch.KindLeafList:
+			if s.Kind(n) == patch.KindLeaf && len(els) != 1 {
+				return tftypes.Value{}, fmt.Errorf("%s: expected one scalar leaf on the device", tag)
+			}
 			items := make([]tftypes.Value, len(els))
 			for i, e := range els {
 				items[i] = tftypes.NewValue(tftypes.String, e.Text)
 			}
 			vals[name] = tftypes.NewValue(at, items)
 		case patch.KindContainer, patch.KindList:
+			if s.Kind(n) == patch.KindLeaf && len(els) != 1 {
+				return tftypes.Value{}, fmt.Errorf("%s: expected one empty leaf on the device", tag)
+			}
 			lt, ok := at.(tftypes.List)
 			if !ok {
 				return tftypes.Value{}, fmt.Errorf("%s: attribute type %s is not a list", tag, at)

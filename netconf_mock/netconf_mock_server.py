@@ -49,6 +49,15 @@ HELLO = (
 
 logger = logging.getLogger("netconf-mock")
 
+IDENTITY_MODELS = {
+    "mx": ("vmx", "junos"),
+    "es": ("vSRX", "junos-es"),
+    "ex": ("ex4300-48p", "junos-ex"),
+    "nfx": ("nfx250_s2_10_t", "junos-nfx"),
+    "qfx": ("qfx5200-32c-32q", "junos-qfx"),
+    "evo": ("ptx10008", "junos-evo"),
+}
+
 
 @dataclass
 class DeviceState:
@@ -58,6 +67,8 @@ class DeviceState:
     submitted_xml: str = ""
     rpc_log: list[str] = field(default_factory=list)
     history: list[dict[str, str]] = field(default_factory=list)
+    family: str = ""
+    release: str = ""
 
     def __post_init__(self) -> None:
         """Initialize candidate configuration from running state."""
@@ -580,6 +591,40 @@ class DeviceSession(asyncssh.SSHServerSession):
         self._send_frame(self._ok_reply(message_id))
         return True
 
+    def _handle_identity(self, xml_text: str, message_id: str) -> bool:
+        if "get-system-information" not in xml_text and "get-software-information" not in xml_text:
+            return False
+        rpc = self._parse_xml(xml_text)
+        if rpc is None or self._local_name(rpc.tag) != "rpc" or len(rpc) != 1:
+            return False
+        operation = self._local_name(rpc[0].tag)
+        if operation not in {"get-system-information", "get-software-information"}:
+            return False
+
+        reply = ET.Element("rpc-reply", {"xmlns": "urn:ietf:params:xml:ns:netconf:base:1.0", "message-id": message_id})
+        if not self._state.family:
+            error = ET.SubElement(reply, "rpc-error")
+            ET.SubElement(error, "error-type").text = "protocol"
+            ET.SubElement(error, "error-tag").text = "operation-not-supported"
+            ET.SubElement(error, "error-severity").text = "error"
+            ET.SubElement(error, "error-message").text = "No identity configured for this listener"
+        else:
+            model, os_name = IDENTITY_MODELS[self._state.family]
+            info = ET.SubElement(reply, operation.removeprefix("get-"))
+            ET.SubElement(info, "host-name").text = self._state.name
+            ET.SubElement(info, "os-name").text = os_name
+            if operation == "get-system-information":
+                ET.SubElement(info, "hardware-model").text = model
+                ET.SubElement(info, "os-version").text = self._state.release
+            else:
+                ET.SubElement(info, "product-model").text = model
+                ET.SubElement(info, "product-name").text = model.lower()
+                ET.SubElement(info, "junos-version").text = self._state.release
+
+        self._append_history(operation, self._state.release)
+        self._send_frame(ET.tostring(reply, encoding="unicode"))
+        return True
+
     def _handle_rpc(self, xml_text: str) -> None:
         """Route a NETCONF RPC to known handlers or default OK behavior."""
         message_id = self._extract_message_id(xml_text)
@@ -604,6 +649,7 @@ class DeviceSession(asyncssh.SSHServerSession):
             return
 
         handlers = (
+            self._handle_identity,
             self._handle_load_configuration,
             self._handle_edit_patch,
             self._handle_edit_delete,
@@ -690,6 +736,21 @@ def _collect_device_specs(args: argparse.Namespace) -> list[str]:
     return device_specs
 
 
+def _parse_device_spec(spec: str) -> tuple[DeviceState, int]:
+    parts = spec.split(":")
+    if len(parts) not in (2, 4) or not parts[0]:
+        raise ValueError(f"Expected name:port[:family:release], got {spec!r}")
+    name, port_text = parts[:2]
+    port = int(port_text)
+    state = DeviceState(name=name)
+    if len(parts) == 4:
+        family, release = parts[2:]
+        if family not in IDENTITY_MODELS or not release.strip():
+            raise ValueError(f"Expected a known family and nonempty release in {spec!r}")
+        state.family, state.release = family, release
+    return state, port
+
+
 async def _start_device_listeners(
     args: argparse.Namespace,
     host_key: asyncssh.SSHKey,
@@ -699,13 +760,11 @@ async def _start_device_listeners(
     servers: list[asyncssh.SSHAcceptor] = []
     device_states: dict[str, DeviceState] = {}
 
-    for device_spec in device_specs:
-        name, port_str = device_spec.split(":", 1)
-        port = int(port_str)
-        state = DeviceState(name=name)
-        device_states[name] = state
+    listeners = [_parse_device_spec(spec) for spec in device_specs]
+    for state, port in listeners:
+        device_states[state.name] = state
 
-        logger.info("binding device=%s host=%s port=%d", name, args.host, port)
+        logger.info("binding device=%s host=%s port=%d", state.name, args.host, port)
         server = await asyncssh.create_server(
             lambda s=state: DeviceSSHServer(args.username, args.password, s, args.disable_auth),
             args.host,
@@ -754,12 +813,12 @@ def parse_args() -> argparse.Namespace:
         "--device",
         action="append",
         default=[],
-        help="Device listener in format <device-name>:<port>. May be repeated.",
+        help="Device listener in format name:port[:family:release]. May be repeated.",
     )
     parser.add_argument(
         "--devices-file",
         default="",
-        help="File with one <device-name>:<port> entry per line.",
+        help="File with one name:port[:family:release] entry per line.",
     )
     parser.add_argument(
         "--state-dump",

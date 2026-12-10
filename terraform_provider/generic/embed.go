@@ -3,6 +3,7 @@ package generic
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,44 +18,50 @@ var (
 	schemaErr  error
 )
 
-// LoadSchema returns the embedded schema: a compiled schema (patch.Schema's
-// binary form), or the pyang JSON (trimmed or a full model), either of them
+// LoadSchema returns the embedded schema: a compiled model, the pyang JSON
+// (trimmed or full), or a family catalog's offline union. All formats may be
 // raw or gzipped. Safe to call from multiple goroutines; it is read once.
 func LoadSchema(raw []byte) (*patch.Schema, error) {
 	schemaOnce.Do(func() {
-		data := raw
-		// Detect gzip magic bytes and decompress if needed.
-		if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-			r, err := gzip.NewReader(bytes.NewReader(raw))
-			if err != nil {
-				schemaErr = fmt.Errorf("decompress schema: %w", err)
-				return
-			}
-			defer func() { _ = r.Close() }()
-			data, err = io.ReadAll(r)
-			if err != nil {
-				schemaErr = fmt.Errorf("read decompressed schema: %w", err)
-				return
-			}
-		}
-
-		if patch.IsCompiledSchema(data) {
-			schema, schemaErr = patch.UnmarshalSchema(data)
-			return
-		}
-
-		var w patch.TrimmedSchemaWrapper
-		if err := json.Unmarshal(data, &w); err != nil {
-			schemaErr = fmt.Errorf("unmarshal schema JSON: %w", err)
-			return
-		}
-		if len(w.Root.Children) == 0 {
-			schemaErr = fmt.Errorf("schema JSON has no root children")
-			return
-		}
-		schema = patch.CompileSchema(w.Root.Children)
+		var model compiledModel
+		model, schemaErr = decodeModel(raw)
+		schema = model.compiled
 	})
 	return schema, schemaErr
+}
+
+// decodeModel does not cache: each server factory owns its immutable model.
+func decodeModel(data []byte) (compiledModel, error) {
+	if bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		r, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return compiledModel{}, fmt.Errorf("decompress schema: %w", err)
+		}
+		defer func() { _ = r.Close() }()
+		data, err = io.ReadAll(r)
+		if err != nil {
+			return compiledModel{}, fmt.Errorf("read decompressed schema: %w", err)
+		}
+	}
+	if patch.IsFamilyCatalog(data) {
+		c, err := patch.UnmarshalFamilyCatalog(data)
+		if err != nil {
+			return compiledModel{}, err
+		}
+		return compiledModel{compiled: c.UnionSchema(), catalog: c, fingerprint: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
+	}
+	if patch.IsCompiledSchema(data) {
+		s, err := patch.UnmarshalSchema(data)
+		return compiledModel{compiled: s}, err
+	}
+	var w patch.TrimmedSchemaWrapper
+	if err := json.Unmarshal(data, &w); err != nil {
+		return compiledModel{}, fmt.Errorf("unmarshal schema JSON: %w", err)
+	}
+	if len(w.Root.Children) == 0 {
+		return compiledModel{}, fmt.Errorf("schema JSON has no root children")
+	}
+	return compiledModel{compiled: patch.CompileSchema(w.Root.Children)}, nil
 }
 
 // ResetSchema allows tests to re-run LoadSchema with different data.

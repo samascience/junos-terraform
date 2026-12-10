@@ -90,6 +90,9 @@ type GoNCClient struct {
 	sessionMu sync.Mutex
 	session   rpcSession
 	dial      func(ctx context.Context) (rpcSession, error)
+	// nil for legacy clients; empty after an unsuccessful first probe.
+	// Once selected, the identity survives Close and transport failures.
+	identity *DeviceIdentity
 }
 
 // rpcSession sends RPCs on one NETCONF session.
@@ -97,7 +100,7 @@ type rpcSession interface {
 	// do sends an RPC and returns the raw rpc-reply. An error is a transport
 	// error: an rpc-error is a reply.
 	do(ctx context.Context, operation string) ([]byte, error)
-	close() error
+	close(context.Context) error
 }
 
 // Close closes the client's NETCONF session, if one is open.
@@ -105,10 +108,14 @@ func (g *GoNCClient) Close() error {
 	g.sessionMu.Lock()
 	defer g.sessionMu.Unlock()
 
+	return g.closeLocked(context.Background())
+}
+
+func (g *GoNCClient) closeLocked(ctx context.Context) error {
 	if g.session == nil {
 		return nil
 	}
-	err := g.session.close()
+	err := g.session.close(ctx)
 	g.session = nil
 	return err
 }
@@ -121,33 +128,59 @@ func (g *GoNCClient) Close() error {
 // harmless (a patch that creates or deletes a statement fails the second
 // time).
 func (g *GoNCClient) execute(ctx context.Context, operation string) (string, error) {
-	if g.exec != nil {
-		return g.exec(ctx, operation)
-	}
-
 	g.sessionMu.Lock()
 	defer g.sessionMu.Unlock()
 
+	if g.identity != nil && g.identity.Family == "" {
+		return "", fmt.Errorf("%w: no successful identity probe", errIdentityGuard)
+	}
 	if g.session == nil {
-		dial := g.dial
-		if dial == nil {
-			dial = g.dialSSH
-		}
-		session, err := dial(ctx)
-		if err != nil {
+		if err := g.openLocked(ctx); err != nil {
+			if g.identity != nil {
+				return "", fmt.Errorf("%w: reconnect: %w", errIdentityGuard, err)
+			}
 			return "", err
 		}
-		g.session = session
+		if g.identity != nil {
+			if _, err := g.verifyIdentityLocked(ctx); err != nil {
+				return "", err
+			}
+		}
 	}
+	return g.sendLocked(ctx, operation, parseReply)
+}
 
+func (g *GoNCClient) openLocked(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.exec != nil || g.session != nil {
+		return nil
+	}
+	dial := g.dial
+	if dial == nil {
+		dial = g.dialSSH
+	}
+	s, err := dial(ctx)
+	if err != nil {
+		return err
+	}
+	g.session = s
+	return nil
+}
+
+// sendLocked never opens or changes to a different session.
+func (g *GoNCClient) sendLocked(ctx context.Context, operation string, parse func([]byte) (string, error)) (string, error) {
+	if g.exec != nil {
+		return g.exec(ctx, operation)
+	}
 	rawReply, err := g.session.do(ctx, operation)
 	if err != nil {
-		_ = g.session.close()
-		g.session = nil
+		_ = g.closeLocked(ctx)
 		return "", err
 	}
 
-	return parseReply(rawReply)
+	return parse(rawReply)
 }
 
 // dialSSH opens a NETCONF session over SSH.
@@ -194,8 +227,8 @@ func (s sshSession) do(ctx context.Context, operation string) ([]byte, error) {
 	return rawReply, nil
 }
 
-func (s sshSession) close() error {
-	return s.s.Close(context.Background())
+func (s sshSession) close(ctx context.Context) error {
+	return s.s.Close(ctx)
 }
 
 // collectRPCErrors returns every rpc-error in a reply, at any depth. Junos
@@ -273,6 +306,11 @@ func (g *GoNCClient) SendCommit() error {
 // candidate is shared, not per-session, so configuration left staged there is
 // picked up by the next commit from any source.
 func (g *GoNCClient) discardAfter(cause error) error {
+	if errors.Is(cause, errIdentityGuard) {
+		// The guarded mutation was never sent. Do not discard another
+		// client's candidate, even if a subsequent probe would succeed.
+		return cause
+	}
 	if _, err := g.execute(context.Background(), discardChanges); err != nil {
 		return fmt.Errorf("%w (discarding the candidate also failed: %v)", cause, err)
 	}
