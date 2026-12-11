@@ -64,7 +64,8 @@ func familyModel(t *testing.T) *embeddedModel {
 
 func jsonValue(t *testing.T, typ tftypes.Type, json string) tftypes.Value {
 	t.Helper()
-	v, err := tftypes.ValueFromJSON([]byte(json), typ)
+	raw := tfprotov6.DynamicValue{JSON: []byte(json)}
+	v, err := raw.Unmarshal(typ)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -78,9 +78,10 @@ func (c *releaseCheck) object(v tftypes.Value, parent patch.SchemaNodeID, p fiel
 	}
 	var supplied []string
 	for name, val := range attrs {
-		if !val.IsNull() && !(parent == 0 && (name == resourceNameAttribute || name == bindingAttribute)) {
-			supplied = append(supplied, name)
+		if val.IsNull() || (parent == 0 && (name == resourceNameAttribute || name == bindingAttribute)) {
+			continue
 		}
+		supplied = append(supplied, name)
 	}
 	sort.Strings(supplied)
 	for _, name := range supplied {
