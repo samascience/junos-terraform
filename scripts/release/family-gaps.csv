@@ -1,3 +1,25 @@
 family,source,reason
 mx,17.2/17.2R1,configuration.yang:25799 current uses references deprecated grouping
+mx,17.3/17.3R1,configuration.yang:29105 current uses references deprecated grouping
+mx,17.4/17.4R1,junos-conf-unified-edge@2017-01-01.yang:840 current uses references deprecated grouping
+mx,18.1/18.1R1,junos-conf-unified-edge@2018-01-01.yang:840 current uses references deprecated grouping
+mx,18.2/18.2R1,junos-conf-unified-edge@2018-01-01.yang:840 current uses references deprecated grouping
+mx,18.2/18.2R3,junos-conf-unified-edge@2019-01-01.yang:840 current uses references deprecated grouping
+mx,22.4/22.4R1,junos-conf-system@2022-01-01.yang:7142 current uses references deprecated grouping (Juniper/yang#36)
+mx,23.1/23.1R1,junos-conf-system@2023-01-01.yang:7188 current uses references deprecated grouping (Juniper/yang#36)
+mx,23.2/23.2R1,junos-conf-system@2023-01-01.yang:7336 current uses references deprecated grouping (Juniper/yang#36)
+es,22.4/22.4R1,junos-es-conf-system@2022-01-01.yang:7192 current uses references deprecated grouping (Juniper/yang#36)
+es,23.1/23.1R1,junos-es-conf-system@2023-01-01.yang:7238 current uses references deprecated grouping (Juniper/yang#36)
+es,23.2/23.2R1,junos-es-conf-system@2023-01-01.yang:7351 current uses references deprecated grouping (Juniper/yang#36)
+es,24.2/24.2R1.17,invalid DEBUG statement in default-policy list key in junos-es-conf-{logical-systems:3742/services:5726/tenants:10806}@2024-01-01.yang (Juniper/yang#37)
+ex,22.4/22.4R1,junos-ex-conf-system@2022-01-01.yang:6352 current uses references deprecated grouping (Juniper/yang#36)
+ex,23.1/23.1R1,junos-ex-conf-system@2023-01-01.yang:6398 current uses references deprecated grouping (Juniper/yang#36)
+ex,23.2/23.2R1,junos-ex-conf-system@2023-01-01.yang:6511 current uses references deprecated grouping (Juniper/yang#36)
 nfx,18.2/18.2R3,junos-nfx-conf-unified-edge@2019-01-01.yang:840 current uses references deprecated grouping
+nfx,22.4/22.4R1,junos-nfx-conf-system@2022-01-01.yang:7265 current uses references deprecated grouping (Juniper/yang#36)
+nfx,23.1/23.1R1,junos-nfx-conf-system@2023-01-01.yang:7308 current uses references deprecated grouping (Juniper/yang#36)
+nfx,23.2/23.2R1,junos-nfx-conf-system@2023-01-01.yang:7448 current uses references deprecated grouping (Juniper/yang#36)
+nfx,24.2/24.2R1.17,invalid DEBUG statement in default-policy list key in junos-nfx-conf-{logical-systems:3861/services:9729/tenants:10870}@2024-01-01.yang (Juniper/yang#37)
+qfx,22.4/22.4R1,junos-qfx-conf-system@2022-01-01.yang:7275 current uses references deprecated grouping (Juniper/yang#36)
+qfx,23.1/23.1R1,junos-qfx-conf-system@2023-01-01.yang:7321 current uses references deprecated grouping (Juniper/yang#36)
+qfx,23.2/23.2R1,junos-qfx-conf-system@2023-01-01.yang:7469 current uses references deprecated grouping (Juniper/yang#36)

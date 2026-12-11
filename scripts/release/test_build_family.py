@@ -69,6 +69,8 @@ def test_pinned_input_uses_committed_blobs_and_shared_transformations(tmp_path, 
 def test_only_documented_pyang_failures_are_skipped():
     assert "deprecated grouping" in build.gap_reason("17.2/17.2R1", "mx", "junos/configuration.yang")
     assert build.gap_reason("17.2/17.2R1", "ex", "junos-ex/configuration.yang") is None
+    assert "unified-edge" in build.gap_reason("18.2/18.2R1", "mx", "junos/conf")
+    assert build.gap_reason("18.2/18.2R1", "nfx", "junos-nfx/conf") is None
     assert build.gap_reason("23.1/23.1R1", "mx", "junos/conf").endswith("#36)")
     for family in ("es", "nfx"):
         assert build.gap_reason("24.2/24.2R1.17", family, "models").endswith("#37)")

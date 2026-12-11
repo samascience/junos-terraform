@@ -13,7 +13,7 @@ Model compilation is a separate gate. In particular, [Juniper/yang#36](https://g
 
 ## Reproduce the inventory and fixtures
 
-`family-gaps.csv` records additional family-specific failures reproduced with
+`family-gaps.csv` records all family-specific failures reproduced with
 pyang against the pinned source. A source may be invalid for one family and
 usable for another. These rows are excluded explicitly and appear with their
 reason in the support matrix; unrecognized compilation failures still fail
@@ -99,7 +99,8 @@ The small fixture CI job is independent; it is not evidence that the full
 corpus, performance or any hardware has been qualified. Each coverage manifest
 records compressed catalog size versus the latest modeled single-release
 binary schema, wall time of both compiler invocations (`go run`, including
-cache/tool startup), and peak RSS on Linux runners with GNU `time`. The
+cache/tool startup), and peak RSS on macOS and Linux runners with
+`/usr/bin/time` (GNU `time` on Linux). The
 exact single-release schema is retained at `OUTPUT/latest-single.bin.gz` for
 comparative testing and is not included in the candidate distribution.
 Use a package version strictly greater than `0.0.0`: Terraform does not

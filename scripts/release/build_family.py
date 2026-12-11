@@ -93,10 +93,6 @@ def gap_reason(source, family, cell):
     if cell in ("missing", "unattributed", "-"):
         return {"missing": "no published family configuration input",
                 "unattributed": "unattributed configuration", "-": "other OS flavor"}[cell]
-    if family != "evo" and source in ("22.4/22.4R1", "23.1/23.1R1", "23.2/23.2R1"):
-        return "invalid conf-system grouping status (Juniper/yang#36)"
-    if family in ("es", "nfx") and source == "24.2/24.2R1.17":
-        return "invalid default-policy list key (Juniper/yang#37)"
     return reviewed_gaps().get((family, source))
 
 
@@ -190,14 +186,22 @@ def stage_registry(source, destination):
 def measure_compile(tree, work, arguments, result):
     command = ["go", "run", "./cmd/compileschema", *arguments, result]
     rss = work / "peak-rss"
-    if sys.platform == "linux" and Path("/usr/bin/time").is_file():
-        command = ["/usr/bin/time", "-f", "%M", "-o", rss, *command]
+    if sys.platform in ("linux", "darwin") and Path("/usr/bin/time").is_file():
+        flags = ["-l"] if sys.platform == "darwin" else ["-f", "%M"]
+        command = ["/usr/bin/time", *flags, "-o", rss, *command]
     start = time.monotonic()
     subprocess.run(command, cwd=tree, check=True)
     stats = {"compressed_bytes": result.stat().st_size,
              "compile_wall_seconds": round(time.monotonic() - start, 3)}
     if rss.exists():
-        stats["compile_peak_rss_kib"] = int(rss.read_text())
+        report = rss.read_text()
+        if sys.platform == "darwin":
+            peak = re.search(r"^\s*(\d+)\s+maximum resident set size$", report, re.MULTILINE)
+            if not peak:
+                raise ValueError(f"{rss}: missing maximum resident set size")
+            stats["compile_peak_rss_kib"] = int(peak[1]) // 1024
+        else:
+            stats["compile_peak_rss_kib"] = int(report)
         rss.unlink()
     return stats
 
