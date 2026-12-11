@@ -4,6 +4,8 @@ Extract **one** family artifact. `coverage.json` names the family, exact modeled
 bases, platform, candidate version, input source and gaps. Only use the mirror
 package on its stated OS/architecture. Manifest/fixture builds are **not**
 full family models. These are unsigned candidates, not public Registry releases.
+`QUALIFICATION.md` explains what the support matrix proves and lists the
+remaining hardware checks.
 
 1. From the extracted directory, run `sha256sum -c SHA256SUMS` (on macOS:
    `shasum -a 256 -c SHA256SUMS`). Obtain the artifact from a trusted CI run;

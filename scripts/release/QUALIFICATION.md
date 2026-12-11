@@ -14,14 +14,12 @@ nearest earlier modeled base, or too old to configure. `no-base` and
 `other-os` have no applicable selection. A fallback is not evidence that the
 missing model, or any device running that release, was qualified.
 
-| Family | Input flavor | Mock evidence | Real identity / multi-RE | Native choices / ordering | Commit / refresh / destroy |
-|---|---|---|---|---|---|
-| MX | Classic `junos` | No family-specific lifecycle result recorded | Not tested | Not tested | Not tested |
-| ES (SRX) | Classic `junos-es` | Two-release ES fixture job; see that run | Not tested | Not tested | Not tested |
-| EX | Classic `junos-ex` | No family-specific lifecycle result recorded | Not tested | Not tested | Not tested |
-| NFX | Classic `junos-nfx` | No family-specific lifecycle result recorded | Not tested | Not tested | Not tested |
-| QFX | Classic `junos-qfx` | No family-specific lifecycle result recorded | Not tested | Not tested | Not tested |
-| EVO | Evolved native config | No family-specific lifecycle result recorded | Not tested | Not tested | Not tested |
+Read the `mock` and `hardware` columns in the support matrix from **the same
+candidate run**. Each row identifies the family and source, not a range of
+tested devices. The separate two-release ES fixture test is not a full-model
+or hardware result. For all six families, hardware identity (including
+multi-RE), native choices, ordering, commit, refresh and destroy remain
+unverified unless independently recorded for a specific device and checksum.
 
 Real-device qualification is a separate, authorized lab exercise. Record the
 candidate checksum, hardware model, actual release (including service/build

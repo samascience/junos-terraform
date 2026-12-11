@@ -269,6 +269,7 @@ def build(args):
         platform = mirror_package(tree, dist, family, args.version)
         shutil.copyfile(catalog, dist / "catalog.bin.gz")
         shutil.copyfile(HERE / "INSTALL.md", dist / "INSTALL.md")
+        shutil.copyfile(HERE / "QUALIFICATION.md", dist / "QUALIFICATION.md")
         write_json(dist / "coverage.json", {
             "family": family, "version": args.version, "platform": platform,
             "source": "Juniper/yang" if args.yang_clone else "preprocessed manifest (scope supplied by caller)",
